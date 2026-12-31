@@ -2,7 +2,7 @@
 - Compile: javac/d8/aapt2 OK (deprecation notes only). apksigner v2+v3 verified.
 - Package com.sleekinstallerreborn.app versionCode 200 versionName 2.0.0 — installs over v1.0.0 (100), same keystore/package.
 - Permissions: REQUEST_INSTALL_PACKAGES, POST_NOTIFICATIONS, QUERY_ALL_PACKAGES. No INTERNET.
-- Preview rendered mock (not on-device): workspace/your_files/sleek-installer-v2-preview.png, viewed/iterated.
+- Preview rendered mock (not on-device): ./sleek-installer-v2-preview.png, viewed/iterated.
 - Dead controls removed: Language choice, animated banner. Shizuku/Dhizuku honestly gated (API not bundled, falls back Session).
 - New wired: UI style/theme/accent/corners/density/font, floating bar+labels, glass, haptics,
   colorful dialog, dialog path/initiator, dismiss-cancels, long-press queue, icon tap copy,

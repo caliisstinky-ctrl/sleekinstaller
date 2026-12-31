@@ -86,7 +86,7 @@ code implements it. Tokens unchanged (#000, #120A24, radius 24,
   and server SSH was denied from this agent, so sleek-mini could not be
   checked/used without risking another session's emulator. Visual
   proof is a labeled render (exact tokens/Poppins/strings), not a
-  device screenshot: your_files/sleek-installer-v351-sheet-render.png
+  device screenshot: ./sleek-installer-v351-sheet-render.png
 - On-device verdict still User's: install over 3.5.0 (expect
   Update banner), then open the 3.5.1 file again (expect single
   Reinstall banner, no yellow warning).

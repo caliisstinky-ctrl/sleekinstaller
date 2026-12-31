@@ -17,17 +17,20 @@ public class InstallReceiver extends BroadcastReceiver{
    else return;
   }
   boolean ok=st==PackageInstaller.STATUS_SUCCESS;
-  String result=(ok?"Installed ":"Install failed ")+(pkg==null?"":pkg)+(msg==null?"":" — "+msg);
   SharedPreferences p=p0;
-  String h=p.getString("history","");
-  String[] lines=(System.currentTimeMillis()+"|Session: "+result+"\n"+h).split("\n");
-  StringBuilder sb=new StringBuilder();
-  for(int k=0;k<Math.min(100,lines.length);k++)if(!lines[k].trim().isEmpty())sb.append(lines[k]).append("\n");
-  SharedPreferences.Editor ed=p.edit().putString("history",sb.toString()).putString("last_result",result)
-   .putLong("last_session_time",System.currentTimeMillis())
+  String verb=p.getString("pending_session_verb","Installed");
+  String result=(ok?verb+" ":"Install failed ")+(pkg==null?"":pkg)+(msg==null?"":" — "+msg);
+  SharedPreferences.Editor ed=p.edit().putString("last_result",result);
+  if(p.getBoolean("history_enabled",true)){
+   String h=p.getString("history","");
+   String[] lines=(System.currentTimeMillis()+"|Session: "+result+"\n"+h).split("\n");
+   StringBuilder sb=new StringBuilder();
+   for(int k=0;k<Math.min(100,lines.length);k++)if(!lines[k].trim().isEmpty())sb.append(lines[k]).append("\n");
+   ed.putString("history",sb.toString());}
+  ed.putLong("last_session_time",System.currentTimeMillis())
    .putString("last_session_pkg",pkg==null?"":pkg).putBoolean("last_session_ok",ok)
    .putString("last_session_msg",msg==null?"":msg)
-   .remove("pending_session_pkg").remove("pending_session_id");
+   .remove("pending_session_pkg").remove("pending_session_id").remove("pending_session_verb");
   // Delete-after-install only fires here, on real success — never at commit time.
   String delUri=p.getString("pending_delete_uri",""),delPkg=p.getString("pending_delete_pkg","");
   if(!delUri.isEmpty()&&(pkg==null||delPkg.equals(pkg))){
@@ -47,7 +50,7 @@ public class InstallReceiver extends BroadcastReceiver{
    Intent open=new Intent(c,MainActivity.class);open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
    int nid=MainActivity.notifyId(pkg);
    PendingIntent pi=PendingIntent.getActivity(c,nid,open,PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=23?PendingIntent.FLAG_IMMUTABLE:0));
-   String title=(ok?"\u2713 Installed ":"\u2717 Install failed ")+(pkg==null?"":pkg);
+   String title=(ok?"\u2713 "+verb+" ":"\u2717 Install failed ")+(pkg==null?"":pkg);
    nm.notify(nid,b.setSmallIcon(R.drawable.ic_stat_fox).setContentTitle(title)
     .setContentText(result).setStyle(new Notification.BigTextStyle().bigText(result))
     .setAutoCancel(true).setContentIntent(pi).build());

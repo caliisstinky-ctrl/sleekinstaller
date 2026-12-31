@@ -4,7 +4,7 @@ Build: package com.sleekinstallerreborn.app, versionCode 341, versionName
 3.4.1, apksigner v2+v3 verified, signer cert SHA-256
 2ef3884b42e09f0e09df17ca602d9fea90fc5272a0166ddba770bf3e7db0a2a9
 (identical to v3.3.0/v3.4.0 — installs over). APK
-your_files/sleek-installer-v3.4.1.apk.
+./sleek-installer-v3.4.1.apk.
 
 ## Root causes found (buttons "don't work")
 1. Install button disabled itself on tap and was never re-enabled on

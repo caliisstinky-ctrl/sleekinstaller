@@ -5,7 +5,7 @@ Build: package com.sleekinstallerreborn.app, versionCode 344, versionName
 2ef3884b42e09f0e09df17ca602d9fea90fc5272a0166ddba770bf3e7db0a2a9
 (identical to v3.4.1 — installs over; verified on server emulator
 sleek-mini API33 x86_64: adb install -r over v3.4.1 = Success).
-APK your_files/sleek-installer-v3.4.4.apk. Full button table:
+APK ./sleek-installer-v3.4.4.apk. Full button table:
 workspace/sleek-audit-hand1/BUTTON_AUDIT.md.
 
 ## Fixes over v3.4.1 (v3.4.2–v3.4.4, emulator-found marked *)
@@ -26,7 +26,7 @@ workspace/sleek-audit-hand1/BUTTON_AUDIT.md.
 ## Icon family (all matched to Installer)
 True black, #120A24 disc, violet fox ears + pink inners, pink/violet split
 glyph, lavender/white diamond accent. Before/after sheet:
-your_files/sleek-icons-before-after.png.
+./sleek-icons-before-after.png.
 - Magisk shield+diamond — sleek-magisk-v0.4.2.apk
 - Mail envelope+diamond seal — sleek-mail-v0.4.3.apk
 - Board keys, pink accent key — sleekboard-v0.17.2.apk
@@ -50,7 +50,7 @@ source — Sleek throughout; theme name is Sleek.
   arm64/fr/mdpi; installed exactly those splits (pm path verified).
   A deliberately broken split (hasCode, no dex) failed with plain message
   + Retry install re-enabled, not a dead sheet.
-- Screenshots your_files/sleek-installer-v34{2,3,4}-*.png.
+- Screenshots ./sleek-installer-v34{2,3,4}-*.png.
 Test packages (workspace/sleek-audit-hand1/testpkgs/): original app,
 Morphe-style re-signed patched copy (different key), split .apks bundle
 (base + x86_64/arm64/en/fr/xxhdpi/mdpi config splits, one signer).

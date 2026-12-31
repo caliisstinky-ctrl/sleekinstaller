@@ -105,7 +105,7 @@ cutouts. Used for every notification (install results, ROM outcomes)
 in both MainActivity and InstallReceiver — the stock
 `stat_sys_download_done` is gone. Proof render (status-bar mock, 8×
 safe-zone grid, light tint):
-`your_files/sleek-installer-v352-status-icon-render.png` (render, not
+`./sleek-installer-v352-status-icon-render.png` (render, not
 a screenshot).
 
 ## 3. Queue results, toasts, notifications
@@ -149,8 +149,8 @@ Fixes (`finishJob`/`markResult` central path):
   another session's emulator. Nothing was flashed anywhere.
   Visual proof is labeled renders (exact tokens/strings; ✦/✓/→ show
   as tofu in the render font only — Android falls back on-device):
-  `your_files/sleek-installer-v352-rom-sheet-render.png`,
-  `your_files/sleek-installer-v352-status-icon-render.png`.
+  `./sleek-installer-v352-rom-sheet-render.png`,
+  `./sleek-installer-v352-status-icon-render.png`.
 - On-device verdict still User's: install over 3.5.1, open a ROM
   zip and check the sheet/probe before flashing anything; queue an
   APK, install it (toast + notification + item gone), fail one on

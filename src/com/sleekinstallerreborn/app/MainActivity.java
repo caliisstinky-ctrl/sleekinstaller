@@ -1,6 +1,7 @@
 package com.sleekinstallerreborn.app;
-// Sleek Installer v3.5.2 — original code/art. v3.5.2 adds direct ROM
-// zip updates (Resurrection Remix) + queue result/toast/notification fixes. Organization inspired by public
+// Sleek Installer v3.5.3 — original code/art. v3.5.3 audit finish:
+// centered dialog, Poppins Regular only, deduped/wired settings,
+// queue/toast/notification on every terminal path. Organization inspired by public
 // InstallerX Revived + Universal Installer feature lists; nothing copied.
 import android.app.*;import android.content.*;import android.content.pm.*;import android.database.Cursor;
 import android.graphics.*;import android.graphics.drawable.*;import android.net.Uri;import android.os.*;
@@ -9,7 +10,7 @@ import java.io.*;import java.util.*;import java.util.zip.*;import java.security.
 import org.json.*;
 
 public class MainActivity extends Activity{
- static final String VER="v3.5.2";
+ static final String VER="v3.5.3";
  static final String[] THEMES={"Sleek","Phantom Violet AMOLED","Nuage Serif Mono","Grid Glass","Terminal","Text List","Neutral Dark","Midnight Blue","Ember Dark"};
  SharedPreferences p; LinearLayout root,content; TextView status;
  Handler handler=new Handler(Looper.getMainLooper()); int hue=0,tab=0,subTab=0;
@@ -44,12 +45,13 @@ public class MainActivity extends Activity{
      PINK=0xFFFF6BCE,TEXT=0xFFF5F0FF,MUT=0xFFB8ADD1,LINE=0x40E8B7FF,OK=0xFF34D399,WARN=0xFFFBBF24,
      PRIMARY=0xFFA86BFF,SEL=0xFF1A0F2E,SURFACE=0xFF120A24,LAVENDER=0xFFE8B7FF,RAD=24;
  boolean LOWER=false,SLEEK=true; int FONT=2; //0 serif/mono 1 mono 2 sans
- Typeface POP,POP_MED,POP_SEMI;
+ Typeface POP;
+ // Poppins Regular everywhere by default — hierarchy comes from size
+ // and color, never a heavier weight (the user, Dec 30).
  Typeface poppins(boolean bold){if(POP==null){try{
    POP=getResources().getFont(R.font.poppins_regular);
-   POP_MED=getResources().getFont(R.font.poppins_medium);
-   POP_SEMI=getResources().getFont(R.font.poppins_semibold);}catch(Exception e){POP=Typeface.SANS_SERIF;POP_MED=POP;POP_SEMI=POP;}}
-  return bold?POP_SEMI:POP;}
+  }catch(Exception e){POP=Typeface.SANS_SERIF;}}
+  return POP;}
  void applyPoppins(View v){if(v instanceof TextView){TextView t=(TextView)v;
    boolean bold=t.getTypeface()!=null&&(t.getTypeface().getStyle()&Typeface.BOLD)!=0;
    t.setTypeface(poppins(bold));}
@@ -137,10 +139,19 @@ public class MainActivity extends Activity{
 int pad(){return p.getString("density","Comfortable").equals("Compact")?16:22;}
 // Sleek (default): true black, dark violet glass cards (24dp radius),
 // pink-to-violet pill buttons, lavender hairlines, fox accent.
-GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-   new int[]{p.getBoolean("glass",true)?CARD:CARD2,CARD2});
-  g.setCornerRadius(dp(SLEEK?corner():Math.min(corner(),16)));
-  g.setStroke(Math.max(1,dp(1)),SLEEK?0x33E8B7FF:((LINE&0x00FFFFFF)|0x22000000));return g;}
+String uiStyle(){return p.getString("ui_style","Material");}
+GradientDrawable cardBg(){
+  boolean phantomGlass=uiStyle().startsWith("Phantom");
+  boolean miuix=uiStyle().startsWith("Miuix");
+  int top=p.getBoolean("glass",true)?CARD:CARD2;
+  if(phantomGlass&&SLEEK)top=0xB31A0B26; // translucent glass over black
+  GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+   new int[]{top,phantomGlass&&SLEEK?0x990D0618:CARD2});
+  int r=SLEEK?corner():Math.min(corner(),16);
+  if(miuix)r=Math.min(r,16); // Miuix-like: tighter, flatter corners
+  g.setCornerRadius(dp(r));
+  g.setStroke(Math.max(1,dp(1)),phantomGlass&&SLEEK?0x59E8B7FF
+   :SLEEK?0x33E8B7FF:((LINE&0x00FFFFFF)|0x22000000));return g;}
  GradientDrawable glassBg(int r){GradientDrawable g=new GradientDrawable();
   if(SLEEK){g.setColor(0xCC120A24);g.setStroke(Math.max(1,dp(1)),0x2EE8B7FF);}
   else g.setColor(0x12FFFFFF);
@@ -163,7 +174,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   else{g=new GradientDrawable();
    if(SLEEK){g.setColor(0xCC120A24);g.setStroke(Math.max(1,dp(1)),0x40E8B7FF);}
    else g.setColor(0x14FFFFFF);}
-  g.setCornerRadius(dp(SLEEK?999:14));return g;}
+  g.setCornerRadius(dp(uiStyle().startsWith("Miuix")?16:SLEEK?999:14));return g;}
  GradientDrawable pageBg(){return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{BG,BG,BG2});}
  View orbView(int size){View v=new View(this){protected void onDraw(Canvas c){
    float w=getWidth(),h=getHeight(),cx=w/2f,cy=h/2f,r=Math.min(cx,cy);
@@ -227,6 +238,23 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
  void copyText(String label,String s){ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
   cm.setPrimaryClip(ClipData.newPlainText(label,s));toast("Copied "+label);}
 
+ // Single centered dialog (Universal Installer style): every popup —
+ // install, ROM, menus, confirms — is one centered card with dim
+ // behind, never a bottom sheet and never stacked duplicates.
+ void centerDialog(Dialog d,float widthFrac,float heightFrac){
+  Window w=d.getWindow();if(w==null)return;
+  w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+  w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(0.62f);
+  WindowManager.LayoutParams lp=w.getAttributes();
+  lp.width=(int)(getResources().getDisplayMetrics().widthPixels*widthFrac);
+  lp.height=heightFrac>0?(int)(getResources().getDisplayMetrics().heightPixels*heightFrac)
+   :WindowManager.LayoutParams.WRAP_CONTENT;
+  lp.x=0;lp.y=0;lp.gravity=Gravity.CENTER;w.setAttributes(lp);}
+ GradientDrawable dialogBg(int stroke){
+  GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+   new int[]{CARD,CARD2});
+  bg.setCornerRadius(dp(Math.max(corner(),24)));
+  bg.setStroke(Math.max(1,dp(2)),stroke);return bg;}
  void haptic(View v){if(p.getBoolean("haptics",true))try{v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);}catch(Exception e){}}
  void build(){
   FrameLayout frame=new FrameLayout(this);frame.setBackground(pageBg());
@@ -235,7 +263,6 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   root.setPadding(dp(20),dp(28),dp(20),dp(132));sv.addView(root);frame.addView(sv);
   String[] titles={"Sleek Installer","Queue","Apps","Settings","History"};
   String[] subs={"Android packages, split packages, and bundles","Batch installs, split packages, and safety checks","Inspect, extract, and manage installed apps","Authorizer, install options, appearance, and safety","Recent installs and extractions"};
-  boolean miuix=p.getString("ui_style","Material").startsWith("Miuix");
   LinearLayout hero=new LinearLayout(this);hero.setOrientation(LinearLayout.HORIZONTAL);
   hero.setGravity(Gravity.CENTER_VERTICAL);hero.setPadding(0,dp(4),0,dp(20));
   hero.addView(orbView(SLEEK?52:44));
@@ -287,11 +314,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
  void showMenu(String title,String[] items,java.util.function.IntConsumer onPick){
   Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
   LinearLayout sheet=new LinearLayout(this);sheet.setOrientation(LinearLayout.VERTICAL);
-  GradientDrawable bg=grad(CARD,CARD2,28);float r=dp(28);bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
-  bg.setStroke(Math.max(1,dp(1)),LINE);sheet.setBackground(bg);sheet.setPadding(dp(24),dp(16),dp(24),dp(20));
-  View handle=new View(this);handle.setBackground(glassBg(999));
-  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(dp(44),dp(5));
-  hlp.gravity=Gravity.CENTER_HORIZONTAL;hlp.setMargins(0,0,0,dp(10));handle.setLayoutParams(hlp);sheet.addView(handle);
+  sheet.setBackground(dialogBg(LINE));sheet.setPadding(dp(24),dp(20),dp(24),dp(20));
   sheet.addView(tv(title,17,TEXT,true));
   ScrollView menuSv=new ScrollView(this);
   LinearLayout menuRows=new LinearLayout(this);menuRows.setOrientation(LinearLayout.VERTICAL);
@@ -302,9 +325,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    row.setOnClickListener(v->{d.dismiss();onPick.accept(idx);});menuRows.addView(row);}
   sheet.addView(menuSv,new LinearLayout.LayoutParams(-1,
    Math.min((int)(getResources().getDisplayMetrics().heightPixels*0.68),dp(56)*Math.max(1,items.length))));
-  applyPoppins(sheet);d.setContentView(sheet);
-  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-   WindowManager.LayoutParams lp=w.getAttributes();lp.width=-1;lp.gravity=Gravity.BOTTOM;w.setAttributes(lp);}
+  applyPoppins(sheet);d.setContentView(sheet);centerDialog(d,0.92f,0);
   d.show();}
  void showCustomizeMenu(){
   showMenu("Customize Sleek",new String[]{
@@ -371,7 +392,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    +Build.DISPLAY+" • Android "+Build.VERSION.RELEASE+" • "+Build.DEVICE
    +(slotSuffix().isEmpty()?"":" • slot "+slotSuffix()),13,MUT,false));
   Button romBtn=btn("Browse ROM zip — Resurrection Remix update",true);
-  romBtn.setOnClickListener(v->pickFiles(true));romCard.addView(romBtn);
+  romBtn.setOnClickListener(v->pickRomZip());romCard.addView(romBtn);
   romCard.addView(tv("A/B payload zips update the inactive slot in the background (root, update_engine) and only reboot when you say so. Recovery zips are staged for recovery. ROM zips never join the APK queue.",12,MUT,false));
   LinearLayout r=card("Recent");
   String h=p.getString("history","");
@@ -457,6 +478,15 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    jc.addView(row);
   }
  }
+ void pickRomZip(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+  i.addCategory(Intent.CATEGORY_OPENABLE);
+  i.setType("application/zip");
+  i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/zip",
+   "application/x-zip-compressed","application/octet-stream"});
+  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+  setStatus("Pick the Resurrection Remix ROM .zip — Sleek checks device/build before anything flashes.");
+  try{startActivityForResult(i,7);}catch(Exception e){
+   setStatus("No zip picker: "+e.getMessage()+" — use Browse all files instead.");}}
  void pickFiles(){pickFiles(false);}
  void pickFiles(boolean packagesOnly){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);
   // No MIME restriction: .apks/.apkm/.xapk often have no registered type and
@@ -622,7 +652,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    File pf=new File(path);
    if(pf.canRead()){hashCopy(pf,src,md,buf);if(src.length()>0)return;}
   }
-  // Root copy (User runs Root authorizer): resolved path first,
+  // Root copy (the user runs Root authorizer): resolved path first,
   // then exact name in Download dirs, newest first.
   StringBuilder cmd=new StringBuilder();
   if(path!=null)cmd.append("cp ").append(shellQuote(path)).append(" ")
@@ -1082,6 +1112,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
      catch(Exception e){setStatus(e.getMessage());}})
     .setNegativeButton("Cancel",null).show();
    setStatus("Signature mismatch for "+j.pkg+" — uninstall old copy first, then install.");
+   markResult(j,false,"✗ Different signature — uninstall the old copy first, then Retry.");
+   toast("Different signature — uninstall old copy first");
    return true;}
   boolean rootDowngrade=p.getString("mode","Session (system)").startsWith("Root")
    &&p.getBoolean("downgrade",false);
@@ -1094,13 +1126,15 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
      try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+j.pkg)));}
      catch(Exception e){setStatus(e.getMessage());}})
     .setNegativeButton("Cancel",null).show();
+   markResult(j,false,"✗ Older than installed — uninstall the newer copy or use Root + Allow downgrade.");
+   toast("Older version than installed");
    return true;}
   return false;}
  void sheetTerminal(boolean ok,String msg){
   sheetInstalling=false;biometricOk=false;
   if(activeSheetJob!=null&&msg!=null)markResult(activeSheetJob,ok,msg);
-  if(ok&&activeSheetJob!=null&&p.getBoolean("queue_remove_success",true)
-    &&queue.remove(activeSheetJob))saveQueueUris();
+  // Queue removal is finishJob's job (it owns the toast/notification
+  // wording); removing here first made finishJob report "not removed".
   if(sheetState!=null&&msg!=null)sheetState.setText(msg);
   if(sheetProg!=null)sheetProg.setVisibility(View.GONE);
   if(sheetInstallBtn!=null){sheetInstallBtn.setEnabled(true);
@@ -1114,6 +1148,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   String err=validate(j,selectedApks(j));
   if(err!=null){setStatus(err);markResult(j,false,"✗ "+err);
    toast("Can't install "+j.label+" yet — stays in queue");
+   notifyResult(j.pkg,"✗ Can't install "+j.label,err+"\nStill in the queue — open Sleek Installer to retry.");
    new AlertDialog.Builder(this).setTitle("Can't install yet").setMessage(err)
     .setPositiveButton("OK",null).show();return;}
   if(!auto&&p.getBoolean("confirm_install",true))showInstallPopup(j);
@@ -1123,13 +1158,15 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   String mode0=p.getString("mode","Session (system)");
   if(!mode0.startsWith("Root")&&!getPackageManager().canRequestPackageInstalls()){
    String msg="Allow Sleek Installer to install unknown apps first — opening that setting now. Then tap Install again.";
-   setStatus(msg);markResult(j,false,"✗ "+msg);toast(msg);sheetTerminal(false,msg);
+   setStatus(msg);markResult(j,false,"✗ "+msg);toast(msg);
+   notifyResult(j.pkg,"✗ Install blocked: "+j.label,msg);
+   sheetTerminal(false,msg);
    try{startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}catch(Exception e){}
    return;}
   String ik=jobKey(j);synchronized(installingKeys){
    if(!installingKeys.add(ik)){toast("Already installing "+j.label);
-     sheetTerminal(false,
-     "Already installing "+j.label+" — wait for that result, then retry.");return;}}
+     if(state!=null)state.setText("Already installing "+j.label+" — wait for that result.");
+     return;}}
   phase("preparing "+j.label+"…");
   String mode=p.getString("mode","Session (system)");
   if(mode.startsWith("Shizuku")){
@@ -1159,7 +1196,9 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
  void sessionInstallAsync(Job j,List<Part> sel,TextView state,ProgressBar prog,Button openBtn){
   if(sysInstallerDisabled()){
    String msg="System installer is stopped, so Session confirmation can't show. Switch Authorizer to Root, or Restore system in Settings \u2192 Authorizer \u2192 Default installer.";
-   setStatus(msg);markResult(j,false,"✗ "+msg);toast(msg);sheetTerminal(false,msg);
+   setStatus(msg);markResult(j,false,"✗ "+msg);toast(msg);
+   notifyResult(j.pkg,"✗ Install blocked: "+j.label,msg);
+   sheetTerminal(false,msg);
    synchronized(installingKeys){installingKeys.remove(jobKey(j));}return;}
   new Thread(()->{long start=System.currentTimeMillis()-1000;try{sessionCommit(j,sel,state,prog);
     runOnUiThread(()->{setStatus("Session committed for "+j.label+" — confirm in the system dialog if shown.");
@@ -1182,7 +1221,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
      Thread.sleep(1000);}
     synchronized(installingKeys){installingKeys.remove(jobKey(j));}
     runOnUiThread(()->{String m="Still waiting on Android after 90s — check the system dialog / History. Retry is unlocked.";
-     sheetTerminal(false,m);markResult(j,false,"✗ "+m);toast(m);});
+     sheetTerminal(false,m);markResult(j,false,"✗ "+m);toast(m);
+     notifyResult(j.pkg,"✗ Install timed out: "+j.label,m);});
    }catch(Exception e){synchronized(installingKeys){installingKeys.remove(jobKey(j));}
     phase("failed ✗ "+e.getMessage());
     runOnUiThread(()->{setStatus("session install failed: "+e.getMessage());
@@ -1230,7 +1270,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
     if(wrote!=part.size)throw new Exception("short write "+part.name+": "+wrote+"/"+part.size+" bytes (session "+sid+")");}
    if(p.getBoolean("delete_after",false)&&j.uri!=null)
     p.edit().putString("pending_delete_uri",j.uri.toString()).putString("pending_delete_pkg",j.pkg).apply();
-   p.edit().putString("pending_session_pkg",j.pkg).putInt("pending_session_id",sid).apply();
+   p.edit().putString("pending_session_pkg",j.pkg).putInt("pending_session_id",sid)
+    .putString("pending_session_verb",verbDone(j)).apply();
    Intent intent=new Intent(this,InstallReceiver.class);
    PendingIntent pend=PendingIntent.getBroadcast(this,sid,intent,
     PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=31?PendingIntent.FLAG_MUTABLE:0));
@@ -1669,7 +1710,6 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   {"Confirm before install","0","popup sheet dialog"},
   {"Delete source after install","0","delete file cleanup"},
   {"Smart split selection","0","abi density language splits"},
-  {"Restore queue on launch","0","queue restore batch"},
   {"Per-app profiles","0","profile per app package"},
   {"Smart authorization fallback","0","root fallback session"},
   {"Require device authentication","0","biometric pin pattern lock"},
@@ -1682,24 +1722,40 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   {"Install for all users","1","user all flag"},
   {"Package verification","1","verification skip flag"},
   {"DexOpt after root install","1","dexopt compile speed"},
+  {"Replace existing app","1","replace reinstall update flag"},
+  {"Allow test-only apps","1","test only flag"},
+  {"Don't kill running app","1","dont kill flag update"},
+  {"Instant app","1","instant ephemeral flag"},
+  {"Force queryable","1","queryable visibility flag"},
+  {"Request update ownership","1","update ownership flag"},
   {"Install reason","1","reason user policy restore setup"},
   {"Package source","1","source store downloaded local"},
   {"Target user ID","1","user id secondary"},
   {"Installer package","1","installer package play vending record"},
   {"Theme presets","2","theme color dark sleek glass pink violet fox"},
+  {"Corners","2","corners rounded soft round radius"},
+  {"Density","2","density compact comfortable padding"},
+  {"Font size","2","font size poppins text large small"},
+  {"Glass surfaces","2","glass solid cards surfaces"},
+  {"Haptics","2","haptics vibration touch feedback"},
+  {"Bottom-bar labels","2","bar labels navigation icons"},
   {"Accent color","2","accent color pink violet"},
   {"UI style","2","material miuix glass style"},
   {"Floating bottom bar","2","bar navigation floating dock"},
   {"Colorful dialog","2","dialog sheet tint icon color"},
+  {"Dialog options","2","dialog path initiator dismiss expand details differences long-press queue icon copy"},
   {"Install result notifications","2","notification result"},
   {"Smart suggestions","2","suggestions fixes sheet"},
   {"Offline safety scan","3","scan safety risk heuristic"},
   {"Block high-risk","3","block risk score"},
   {"Block signature mismatch","3","signature mismatch signer"},
+  {"Block unknown signature","3","signature unknown signer unreadable"},
   {"Blacklist","3","blacklist block package"},
   {"Remove from queue after success","4","queue remove success cleanup"},
   {"Confirm before clearing queue","4","queue clear confirm"},
   {"Retry failed batch items once","4","queue batch retry failed"},
+  {"Restore queue on launch","4","queue restore batch launch"},
+  {"Long-press Install queues it","4","queue long-press install dialog"},
   {"Installer profiles","5","profile save restore named"},
   {"Backup & restore","5","backup export import json"},
   {"Reset all settings","5","reset defaults clear settings"}};
@@ -1745,18 +1801,12 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
  void confirmSheet(String title,String body,String action,Runnable onGo){
   Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
   LinearLayout sheet=new LinearLayout(this);sheet.setOrientation(LinearLayout.VERTICAL);
-  GradientDrawable bg=grad(CARD,CARD2,28);float r=dp(28);bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
-  bg.setStroke(Math.max(1,dp(1)),LINE);sheet.setBackground(bg);sheet.setPadding(dp(24),dp(16),dp(24),dp(20));
-  View handle=new View(this);handle.setBackground(glassBg(999));
-  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(dp(44),dp(5));
-  hlp.gravity=Gravity.CENTER_HORIZONTAL;hlp.setMargins(0,0,0,dp(10));handle.setLayoutParams(hlp);sheet.addView(handle);
+  sheet.setBackground(dialogBg(LINE));sheet.setPadding(dp(24),dp(20),dp(24),dp(20));
   sheet.addView(tv(title,17,TEXT,true));
   TextView b=tv(body,14,MUT,false);b.setPadding(0,dp(8),0,dp(8));sheet.addView(b);
   Button go=btn(action,true);go.setOnClickListener(v->{d.dismiss();onGo.run();});sheet.addView(go);
   Button no=btn("Cancel \u2014 change nothing",false);no.setOnClickListener(v->d.dismiss());sheet.addView(no);
-  applyPoppins(sheet);d.setContentView(sheet);
-  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-   WindowManager.LayoutParams lp=w.getAttributes();lp.width=-1;lp.gravity=Gravity.BOTTOM;w.setAttributes(lp);}
+  applyPoppins(sheet);d.setContentView(sheet);centerDialog(d,0.92f,0);
   d.show();}
  void sysInstallerRootAction(String mode){
   List<String> pkgs=sysInstallerPkgs();
@@ -1896,18 +1946,17 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    a.addView(tv("Root falls back to Session on failure. Shizuku is detected only in "+VER+" — never fakes a silent install.",12,MUT,false));
    section(a,"Install flow",null);
    toggle(a,"Auto-install after picking","auto_install",false,"Skips confirm popup; Session may still show the system dialog.");
-   toggle(a,"Confirm before install","confirm_install",true,"Bottom-sheet details popup before installing.");
+   toggle(a,"Confirm before install","confirm_install",true,"Centered details dialog before installing.");
    toggle(a,"Delete source after install","delete_after",false,"Only on success, and only when the file provider allows deletion.");
    toggle(a,"Smart split selection","smart_splits",true,"Auto-unchecks wrong ABI / density / extra language splits.");
-   toggle(a,"Restore queue on launch","restore_queue",true,"Re-analyzes picked files you granted access to.");
    toggle(a,"Per-app profiles","per_app_profiles",true,"Saved per-package options re-apply when that app is picked again.");
    section(a,"Presentation","How external install requests are handled (InstallerX profile modes).");
    choice(a,"Presentation (external install requests)","presentation",
     new String[]{"Dialog","Dialog auto-install","Background queue","Ignore requests"},"Dialog","Notification mode needs a foreground service Sleek does not fake.");
-   a.addView(tv("Dialog: Universal bottom sheet. Dialog auto: sheet opens and installs itself. Background: queue silently. Ignore: block the request (InstallerX profile modes; notification mode needs a foreground service Sleek doesn't fake).",12,MUT,false));
+   a.addView(tv("Dialog: single centered dialog. Dialog auto: dialog opens and installs itself. Background: queue silently. Ignore: block the request (InstallerX profile modes; notification mode needs a foreground service Sleek doesn't fake).",12,MUT,false));
    section(a,"Authorization & records",null);
    toggle(a,"Smart authorization fallback","smart_auth",true,"Root fails → automatically fall back to system session. Off = fail hard.");
-   toggle(a,"Require device authentication to install","biometric",false,"PIN/pattern/biometric confirm in the install sheet, when the device has a lock.");
+   toggle(a,"Require device authentication to install","biometric",false,"PIN/pattern/biometric confirm in the install dialog, when the device has a lock.");
    toggle(a,"Record operation history","history_enabled",true,"Up to 100 install/extract records.");
    Button batt=btn("Ignore battery optimizations",false);
    batt.setOnClickListener(v->{try{startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+getPackageName())));
@@ -2002,18 +2051,17 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    toggle(c,"Glass surfaces","glass",true,"Off = solid cards.");
    toggle(c,"Haptics","haptics",true,"Long-press, bar and settings taps.");
    LinearLayout d=card("Install dialog");
-   section(d,"Sheet behaviour","The colorful bottom-sheet shown for each package.");
-   toggle(d,"Colorful dialog","colorful_dialog",true,"Tint the sheet from the app icon color.");
+   section(d,"Dialog behaviour","The single centered dialog shown for each package.");
+   toggle(d,"Colorful dialog","colorful_dialog",true,"Tint the dialog border from the app icon color.");
    toggle(d,"Show file path in dialog","dialog_path",true,null);
    toggle(d,"Show initiator in dialog","dialog_initiator",false,"Which app sent the package, when Android tells us.");
-   toggle(d,"Dismissing dialog cancels","dismiss_cancels",true,"Off = sheet can't be swiped/tapped away mid-install.");
-   toggle(d,"Long-press Install queues it","longpress_queue",true,"Background/queue instead of installing now.");
+   toggle(d,"Dismissing dialog cancels","dismiss_cancels",true,"Off = dialog can't be tapped away mid-install.");
    toggle(d,"Tap icon copies details","icon_tap_copy",true,"Long-press icon always opens its menu.");
    toggle(d,"Install result notifications","notifications",true,"Success/failure notification after each install.");
-   toggle(d,"Extended menu in sheet","extended_menu",true,"Options, details expander and per-app profile in the install sheet.");
-   toggle(d,"Expand details by default","expand_details",false,"Temporary settings/details open when the sheet opens.");
+   toggle(d,"Extended menu in dialog","extended_menu",true,"Options, details expander and per-app profile in the install dialog.");
+   toggle(d,"Expand details by default","expand_details",false,"Temporary settings/details open when the dialog opens.");
    toggle(d,"Show only differences (updates)","diff_only",false,"Trim the metadata grid on updates to what changed.");
-   toggle(d,"Smart suggestions","smart_suggestions",true,"Actionable fixes in the sheet: downgrade, signature, risk.");
+   toggle(d,"Smart suggestions","smart_suggestions",true,"Actionable fixes in the dialog: downgrade, signature, risk.");
   }else if(subTab==3){
    LinearLayout c=card("Safety");
    section(c,"Offline scan","Heuristic only — not antivirus, no uploads.");
@@ -2037,7 +2085,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    toggle(q,"Confirm before clearing queue","queue_confirm_clear",true,"Ask before Clear queue deletes every queued package.");
    toggle(q,"Retry failed batch items once","queue_retry",false,"Batch install retries each failure one extra time.");
    toggle(q,"Restore queue on launch","restore_queue",true,"Re-analyzes picked files you granted access to.");
-   toggle(q,"Long-press Install queues it","longpress_queue",true,"Queue instead of installing now, from the install sheet.");
+   toggle(q,"Long-press Install queues it","longpress_queue",true,"Queue instead of installing now, from the install dialog.");
    q.addView(tv("Queue now: "+queue.size()+" packages. Order is top to bottom — use ↑ ↓ on each queue card to reorder.",13,MUT,false));
    Button goQ=btn("Open queue",true);goQ.setOnClickListener(v->{tab=1;build();});q.addView(goQ);
   }else profilesTab();
@@ -2169,7 +2217,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
     if(Color.alpha(px)>128){r+=Color.red(px);g+=Color.green(px);bl+=Color.blue(px);n++;}}
    if(n==0)return ACC;return Color.rgb((int)(r/n),(int)(g/n),(int)(bl/n));
   }catch(Exception e){return ACC;}}
- // ---------- Universal-style bottom-sheet install popup ----------
+ // ---------- Universal-style single centered install dialog ----------
  void showInstallPopup(Job j){showInstallPopup(j,false);}
  void showInstallPopup(Job j,boolean autoStart){
   // Single-sheet guard: same job already open / just dismissed = no second sheet.
@@ -2188,17 +2236,10 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    sheetInstallBtn=null;sheetQueueBtn=null;sheetCancelBtn=null;
    sheetDoneBtn=null;sheetOpenBtn=null;sheetProg=null;sheetState=null;}});
   LinearLayout sheet=new LinearLayout(this);sheet.setOrientation(LinearLayout.VERTICAL);
-  GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-   new int[]{CARD,CARD2});
   d.setCanceledOnTouchOutside(p.getBoolean("dismiss_cancels",true));
   d.setCancelable(p.getBoolean("dismiss_cancels",true));
-  float r=dp(Math.max(corner(),24));bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
-  bg.setStroke(Math.max(1,dp(2)),p.getBoolean("colorful_dialog",true)?iconColor(j):ACC);sheet.setBackground(bg);
-  sheet.setPadding(dp(24),dp(14),dp(24),dp(20));
-  View handle=new View(this);handle.setBackground(glassBg(999));
-  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(dp(52),dp(5));
-  hlp.gravity=Gravity.CENTER_HORIZONTAL;hlp.setMargins(0,0,0,dp(8));
-  handle.setLayoutParams(hlp);sheet.addView(handle);
+  sheet.setBackground(dialogBg(p.getBoolean("colorful_dialog",true)?iconColor(j):ACC));
+  sheet.setPadding(dp(24),dp(20),dp(24),dp(20));
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);
   head.setGravity(Gravity.CENTER_VERTICAL);
   ImageView iv=new ImageView(this);
@@ -2426,7 +2467,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    if(sheetInstalling)return;
    List<Part> sel0=selectedApks(j);
    String err0=validate(j,sel0);
-   if(err0!=null){state.setText(err0);setStatus(err0);return;}
+   if(err0!=null){state.setText(err0);setStatus(err0);
+    finishJob(j,false,"✗ Can't install "+j.label+": "+err0);return;}
    if(preflightGuidance(j)){state.setText(
      "Not done yet — follow the guidance above, then tap "+verb(j)+" again.");return;}
    if(p.getBoolean("biometric",false)&&!biometricOk){
@@ -2442,13 +2484,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    prog.setVisibility(View.VISIBLE);prog.setIndeterminate(true);
    phase(verbIng(j).toLowerCase(Locale.ROOT)+" "+j.label+"…");state.setText(verbIng(j)+" "+j.label+"…");
    doInstall(j,sel,state,prog,openBtn);});
-  applyPoppins(sheet);d.setContentView(sheet);
-  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-   w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(0.62f);
-   WindowManager.LayoutParams lp=w.getAttributes();
-   lp.width=WindowManager.LayoutParams.MATCH_PARENT;
-   lp.height=(int)(getResources().getDisplayMetrics().heightPixels*0.88);lp.x=0;lp.y=0;
-   lp.gravity=Gravity.BOTTOM;w.setAttributes(lp);}
+  applyPoppins(sheet);d.setContentView(sheet);centerDialog(d,0.94f,0.88f);
   d.show();
   if(autoStart)handler.postDelayed(()->{if(d.isShowing())install.performClick();},700);
  }
@@ -2461,7 +2497,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
  //    the payload_properties headers. Writes the INACTIVE slot only;
  //    reboot is a separate confirmed step, never automatic. This is the
  //    same engine recovery sideload uses; proven mechanism, but not yet
- //    proven on User's exact RR build — the log shows everything.
+ //    proven on the user's exact RR build — the log shows everything.
  //  - Recovery zip: stage to Download/SleekROM, write an
  //    OpenRecoveryScript if TWRP is detected, then confirmed reboot to
  //    recovery with exact tap instructions. Best-effort: RR/Lineage
@@ -2538,16 +2574,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    if(!ui.flashing)deleteJobCache(j);}); // big cache copy goes away
   LinearLayout sheet=new LinearLayout(this);
   sheet.setOrientation(LinearLayout.VERTICAL);
-  GradientDrawable bg=new GradientDrawable(
-   GradientDrawable.Orientation.TL_BR,new int[]{CARD,CARD2});
-  float r=dp(Math.max(corner(),24));
-  bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
-  bg.setStroke(Math.max(1,dp(2)),ACC);sheet.setBackground(bg);
-  sheet.setPadding(dp(24),dp(14),dp(24),dp(20));
-  View handle=new View(this);handle.setBackground(glassBg(999));
-  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(dp(52),dp(5));
-  hlp.gravity=Gravity.CENTER_HORIZONTAL;hlp.setMargins(0,0,0,dp(8));
-  handle.setLayoutParams(hlp);sheet.addView(handle);
+  sheet.setBackground(dialogBg(ACC));
+  sheet.setPadding(dp(24),dp(20),dp(24),dp(20));
   sheet.addView(eyebrow("✦ SYSTEM UPDATE • "+VER));
   sheet.addView(tv((rom.romName.isEmpty()?"ROM zip":rom.romName)
    +" — update this phone",20,TEXT,true));
@@ -2797,15 +2825,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   ui.closeBtn=btn("Close — change nothing",false);
   ui.closeBtn.setOnClickListener(v->{if(!ui.flashing)d.dismiss();});
   sheet.addView(ui.closeBtn);
-  applyPoppins(sheet);d.setContentView(sheet);
-  Window w=d.getWindow();
-  if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-   w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-   w.setDimAmount(0.62f);
-   WindowManager.LayoutParams lp=w.getAttributes();
-   lp.width=WindowManager.LayoutParams.MATCH_PARENT;
-   lp.height=(int)(getResources().getDisplayMetrics().heightPixels*0.92);
-   lp.gravity=Gravity.BOTTOM;w.setAttributes(lp);}
+  applyPoppins(sheet);d.setContentView(sheet);centerDialog(d,0.94f,0.92f);
   d.show();
   updateRomGate(j,ui);
   romProbe(j,ui); // read-only; fills slot/engine/TWRP/Magisk facts

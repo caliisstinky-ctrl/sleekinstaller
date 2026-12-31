@@ -1,18 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Sleek fox notification/status-bar icon: monochrome white silhouette
-     of the launcher fox (same ear/face proportions, scaled from the
-     108dp launcher mark). 24dp canvas, glyph kept inside the safe zone
-     (x 4.5..19.5, y 4..20 of 24) so it is never clipped or oversized;
-     eyes and nose are even-odd cutouts. Android tints status icons,
-     so the fill is plain white with alpha doing the work. -->
+     of the launcher fox. 24dp canvas, glyph x 3..21 / y 2.8..21.4 —
+     sized like system status icons (not tiny, not clipped); eyes and
+     nose are even-odd cutouts. Android tints status icons, so the
+     fill is plain white with alpha doing the work. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFF"
         android:fillType="evenOdd"
-        android:pathData="M6.5,4 L10.8,8 L12,9 L13.2,8 L17.5,4 L18.3,9.1 L19.5,9.1 L16.3,15.6 L12,20 L7.7,15.6 L4.5,9.1 L5.7,9.1 Z
-            M8.83,10.99 a0.65,0.65 0 1,0 0.01,0 Z
-            M15.15,10.99 a0.65,0.65 0 1,0 0.01,0 Z
-            M10.6,15.64 L13.37,15.64 L12,17.27 Z"/>
+        android:pathData="M5.2,2.8 L10.5,7.6 L12,8.8 L13.5,7.6 L18.8,2.8 L19.7,8.9 L21,8.9 L17,16.4 L12,21.4 L7,16.4 L3,8.9 L4.3,8.9 Z
+            M8.2,11.3 a0.75,0.75 0 1,0 0.01,0 Z
+            M15.8,11.3 a0.75,0.75 0 1,0 0.01,0 Z
+            M10.3,16.2 L13.7,16.2 L12,18.2 Z"/>
 </vector>

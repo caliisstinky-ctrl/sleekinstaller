@@ -30,7 +30,21 @@ public class InstallReceiver extends BroadcastReceiver{
   ed.putLong("last_session_time",System.currentTimeMillis())
    .putString("last_session_pkg",pkg==null?"":pkg).putBoolean("last_session_ok",ok)
    .putString("last_session_msg",msg==null?"":msg)
-   .remove("pending_session_pkg").remove("pending_session_id").remove("pending_session_verb");
+   .remove("pending_session_pkg").remove("pending_session_id").remove("pending_session_verb")
+   .remove("pending_session_sha").remove("pending_session_code");
+  // Queue removal on success, receiver-side: this fires even if the
+  // activity/watchdog is gone (late system-dialog confirm, process
+  // death), so an installed package never resurrects in the queue.
+  String pendUri=p.getString("pending_session_uri","");
+  ed.remove("pending_session_uri");
+  if(ok&&!pendUri.isEmpty()){
+   StringBuilder keep=new StringBuilder();
+   for(String line:p.getString("queue_uris","").split("\n"))
+    if(!line.trim().isEmpty()&&!line.trim().equals(pendUri))
+     keep.append(line.trim()).append("\n");
+   ed.putString("queue_uris",keep.toString())
+    .putString("queue_removed_uri",pendUri)
+    .putLong("queue_removed_time",System.currentTimeMillis());}
   // Delete-after-install only fires here, on real success — never at commit time.
   String delUri=p.getString("pending_delete_uri",""),delPkg=p.getString("pending_delete_pkg","");
   if(!delUri.isEmpty()&&(pkg==null||delPkg.equals(pkg))){
@@ -39,7 +53,7 @@ public class InstallReceiver extends BroadcastReceiver{
     try{DocumentsContract.deleteDocument(c.getContentResolver(),Uri.parse(delUri));}catch(Exception e){}
    }
   }
-  ed.apply();
+  ed.commit(); // queue removal must survive process death
   if(p.getBoolean("notifications",true)){
    // Same channel, per-package id and fox icon as MainActivity's
    // notifyResult, so the receiver + in-app result replace each

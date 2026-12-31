@@ -194,6 +194,39 @@ public class RomUpdateTest{
   eq(RomUpdate.centralEntry(cdBytes,"nope.bin"),null,"missing entry null");
   eq(RomUpdate.findCentralDir(new byte[10],10),null,"tiny tail null");
 
+  // --- ZIP64 end records + central entry extra field ---
+  // Synthetic tail: zip64 EOCD (56B) + locator (20B) + classic EOCD
+  // with sentinel cd size/offset, pointing at cdOff=5000000000.
+  byte[] tail=new byte[56+20+22];
+  java.nio.ByteBuffer bb=java.nio.ByteBuffer.wrap(tail)
+   .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+  bb.putInt(0,0x06064b50);bb.putLong(40,12345L);bb.putLong(48,5000000000L);
+  bb.putInt(56,0x07064b50);bb.putLong(56+8,9000000000L-98);
+  bb.putInt(76,0x06054b50);bb.putInt(76+12,0xFFFFFFFF);
+  bb.putInt(76+16,0xFFFFFFFF);
+  long[] zcd=RomUpdate.findCentralDir(tail,9000000000L);
+  ok(zcd!=null,"zip64 central dir found");
+  eq(zcd[0],5000000000L,"zip64 cd offset");
+  eq(zcd[1],12345L,"zip64 cd size");
+  // Central entry with sentinel sizes/offset + zip64 extra field.
+  byte[] name="payload.bin".getBytes("UTF-8");
+  byte[] cent=new byte[46+name.length+4+24];
+  java.nio.ByteBuffer cb=java.nio.ByteBuffer.wrap(cent)
+   .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+  cb.putInt(0,0x02014b50);cb.putShort(10,(short)0);
+  cb.putInt(20,0xFFFFFFFF);cb.putInt(24,0xFFFFFFFF);
+  cb.putShort(28,(short)name.length);cb.putShort(30,(short)28);
+  cb.putInt(42,0xFFFFFFFF);
+  System.arraycopy(name,0,cent,46,name.length);
+  int ex=46+name.length;
+  cb.putShort(ex,(short)0x0001);cb.putShort(ex+2,(short)24);
+  cb.putLong(ex+4,6000000000L);cb.putLong(ex+12,6000000000L);
+  cb.putLong(ex+20,7000000000L);
+  long[] zent=RomUpdate.centralEntry(cent,"payload.bin");
+  ok(zent!=null,"zip64 central entry");
+  eq(zent[0],7000000000L,"zip64 local offset");
+  eq(zent[1],6000000000L,"zip64 payload size");
+
   System.out.println("RomUpdateTest: "+pass+" passed, "+fail+" failed");
   if(fail>0)System.exit(1);
  }

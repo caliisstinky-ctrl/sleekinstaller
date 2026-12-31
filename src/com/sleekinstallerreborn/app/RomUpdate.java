@@ -310,18 +310,34 @@ public final class RomUpdate{
  static long u32(byte[] b,int o){
   return (b[o]&0xFFL)|((b[o+1]&0xFFL)<<8)
    |((b[o+2]&0xFFL)<<16)|((b[o+3]&0xFFL)<<24);}
+ static long u64(byte[] b,int o){
+  return u32(b,o)|(u32(b,o+4)<<32);}
 
  // tail = last up-to-64KiB+22 bytes of the file, fileLen = full size.
- // Returns {centralDirOffset, centralDirSize} or null. ZIP64 EOCD is
- // not parsed (ROM zips under 4 GiB use the classic record; a zip64
- // payload zip falls back to the recovery-staging route with a note).
+ // Returns {centralDirOffset, centralDirSize} or null. ZIP64 end
+ // records are parsed too: big payload zips (>4 GiB, or writers that
+ // always emit zip64) must still take the direct A/B route.
  public static long[] findCentralDir(byte[] tail,long fileLen){
   if(tail==null||tail.length<22)return null;
+  long tailStart=fileLen-tail.length;
   for(int i=tail.length-22;i>=0;i--){
    if(tail[i]==0x50&&tail[i+1]==0x4B&&tail[i+2]==0x05&&tail[i+3]==0x06){
     long cdSize=u32(tail,i+12),cdOff=u32(tail,i+16);
-    if(cdOff==0xFFFFFFFFL||cdSize==0xFFFFFFFFL)return null; // zip64
-    if(cdOff+cdSize>fileLen)return null;
+    if(cdOff==0xFFFFFFFFL||cdSize==0xFFFFFFFFL){
+     // ZIP64: locator (20 bytes) sits right before this EOCD and
+     // points at the zip64 EOCD record, which carries 64-bit values.
+     int loc=i-20;
+     if(loc<0||!(tail[loc]==0x50&&tail[loc+1]==0x4B
+        &&tail[loc+2]==0x06&&tail[loc+3]==0x07))return null;
+     long z64Off=u64(tail,loc+8);
+     long z64Idx=z64Off-tailStart;
+     if(z64Idx<0||z64Idx+56>tail.length)return null;
+     int z=(int)z64Idx;
+     if(!(tail[z]==0x50&&tail[z+1]==0x4B&&tail[z+2]==0x06&&tail[z+3]==0x06))
+      return null;
+     cdSize=u64(tail,z+40);cdOff=u64(tail,z+48);
+    }
+    if(cdOff<0||cdSize<0||cdOff+cdSize>fileLen)return null;
     return new long[]{cdOff,cdSize};
    }
   }
@@ -344,7 +360,24 @@ public final class RomUpdate{
    try{name=new String(cd,o+46,nameLen,"UTF-8");}
    catch(Exception e){name="";}
    if(name.equals(entryName)){
-    if(compSize==0xFFFFFFFFL||localOff==0xFFFFFFFFL)return null; // zip64
+    long uncompSize=u32(cd,o+24);
+    if(compSize==0xFFFFFFFFL||localOff==0xFFFFFFFFL
+       ||uncompSize==0xFFFFFFFFL){
+     // ZIP64 extra field (0x0001): 64-bit values, in order, only for
+     // the fields the classic record marked with the sentinel.
+     int ex=o+46+nameLen,exEnd=ex+extraLen;boolean found=false;
+     while(ex+4<=exEnd&&ex+4<=cd.length){
+      int tag=u16(cd,ex),len=u16(cd,ex+2);
+      if(tag==0x0001){int q=ex+4;
+       if(uncompSize==0xFFFFFFFFL){if(q+8>cd.length)return null;
+        uncompSize=u64(cd,q);q+=8;}
+       if(compSize==0xFFFFFFFFL){if(q+8>cd.length)return null;
+        compSize=u64(cd,q);q+=8;}
+       if(localOff==0xFFFFFFFFL){if(q+8>cd.length)return null;
+        localOff=u64(cd,q);q+=8;}
+       found=true;break;}
+      ex+=4+len;}
+     if(!found)return null;}
     return new long[]{localOff,compSize,method};}
    o+=46+nameLen+extraLen+commentLen;
   }

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.sleekinstallerreborn.app" android:versionCode="355" android:versionName="3.5.5">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.sleekinstallerreborn.app" android:versionCode="356" android:versionName="3.5.6">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
@@ -11,33 +11,88 @@
     <application android:label="Sleek Installer" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/AppTheme" android:allowBackup="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/><action android:name="android.intent.action.INSTALL_PACKAGE"/>
+            <!-- v3.5.6: mime-based handler (Files/Downloads/browser downloads) -->
+            <intent-filter android:priority="100">
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.INSTALL_PACKAGE"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:scheme="content"/><data android:scheme="file"/>
                 <data android:mimeType="application/vnd.android.package-archive"/>
-                <data android:mimeType="application/octet-stream"/>
-                <data android:mimeType="application/zip"/>
-                <data android:mimeType="application/x-zip-compressed"/>
                 <data android:mimeType="application/vnd.android.package-archive-bundle"/>
                 <data android:mimeType="application/x-apk"/>
                 <data android:mimeType="application/apks"/>
                 <data android:mimeType="application/apkm"/>
                 <data android:mimeType="application/xapk"/>
+                <data android:mimeType="application/zip"/>
+                <data android:mimeType="application/x-zip-compressed"/>
+                <data android:mimeType="application/octet-stream"/>
             </intent-filter>
-            <intent-filter>
+            <!-- extension-based: wrong/no mime. pathPattern needs one
+                 pattern per dot-count; host must NOT be set for content/file -->
+            <intent-filter android:priority="90">
                 <action android:name="android.intent.action.VIEW"/>
                 <action android:name="android.intent.action.INSTALL_PACKAGE"/>
                 <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="content"/><data android:scheme="file"/>
+                <data android:mimeType="*/*"/>
+                <data android:pathPattern=".*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.zip"/>
+            </intent-filter>
+            <intent-filter android:priority="90">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="http"/><data android:scheme="https"/>
                 <data android:host="*"/>
                 <data android:mimeType="*/*"/>
                 <data android:pathPattern=".*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apk"/>
                 <data android:pathPattern=".*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apks"/>
                 <data android:pathPattern=".*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apkm"/>
                 <data android:pathPattern=".*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.xapk"/>
                 <data android:pathPattern=".*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.zip"/>
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>

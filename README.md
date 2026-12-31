@@ -1,5 +1,5 @@
-# Sleek Installer v3.5.3
-By Cali. Installs over v3.5.2 (same package/signer, versionCode 353). v3.5.3 audit finish against the Dec 30 asks: single centered dialog for install/ROM/menus/confirms (no bottom sheets, no duplicates), clean Sleek dark-glass theme by default, Poppins Regular only (dialogs included, OFL packaged), update/reinstall/downgrade flows distinct, queue auto-removes on success with toast + notification on every terminal path (validate/gates/timeout included), failure stays with reason + Retry, settings deduped (54 rows, 0 duplicates, 0 dead — UI style Material/Miuix-like/Phantom Glass now actually changes surfaces), settings search index completed, status-bar fox icon enlarged to system-icon fit, ROM-zip browse is zip-filtered, receiver respects history toggle and reports Updated/Reinstalled correctly. Direct Resurrection Remix ROM-zip update unchanged and safe-gated; nothing flashed in testing. See QA_v3.5.3.md.
+# Sleek Installer v3.5.6
+By Cali. Installs over v3.5.5 (same package/signer, versionCode 356). v3.5.6: default-handler takeover — fixed intent filters (priority, per-dot-count pathPatterns, no host on content/file, http/https extension filter), Home banner + Settings status showing who APKs open in, root takeover disabling only the system installer APK-open screen (session/uninstall confirms keep working, Restore re-enables), Keep-system Always flow kept. See QA_v3.5.6.md. v3.5.5: queue removal on success fixed for real — receiver-side removal on late system-dialog confirm/process death, match by URI/SHA/package+version (not just object identity), committed prefs, installed packages always leave the queue; queue UI reorganized (compact cards, ⋮ menu, parts expander), Home queue preview, install popup cleaned (single-package line, 2x2 option chips, Open/Done after success). Direct ROM update verified without flashing (detection/probe/preflight/update_engine path; ZIP64, su-path, resolved engine path). See QA_v3.5.5.md.
 Design/organization researched from InstallerX Revived + Universal Installer public docs/feature lists
 (see RESEARCH_v2.md); all code/art original, Phantom Violet, pink micro-accent only.
 Default: Material-style large title, status + storage cards, browse packages/all pick modes,
@@ -10,5 +10,6 @@ Install/Privileged/Look/Safety/Profiles, UI style Material/Miuix-like/Phantom Gl
 theme/accent/corners/density/font/glass/haptics/colorful dialog — all wired, no dead controls.
 Formats APK/APKS/APKM/XAPK/APK+/ZIP (content-sniffed) + OBB + ROM/update ZIP, batch queue, app manager sort/extract,
 inspector, profiles/per-app, backup, offline risk gates. Session + Root; Shizuku/Dhizuku gated honestly.
-No INTERNET permission. Build: ./setup.sh (checks JDK 17+ / Android SDK 34), add Poppins Regular as res/font/poppins_regular.ttf (OFL, license in assets/; font binary not in repo), then ./build.sh → ./sleek-installer-v3.5.3.apk
-QA: QA_v3.5.3.md
+No INTERNET permission. Build: ./build.sh → ~/workspace/your_files/sleek-installer-v3.5.6.apk
+QA: QA_v3.5.6.md • Renders: ~/workspace/your_files/sleek-installer-v352-rom-sheet-render.png,
+~/workspace/your_files/sleek-installer-v352-status-icon-render.png (renders, not device screenshots)

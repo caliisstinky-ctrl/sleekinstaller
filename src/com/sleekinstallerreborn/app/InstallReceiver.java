@@ -1,0 +1,50 @@
+package com.sleekinstallerreborn.app;
+import android.content.*;import android.content.pm.PackageInstaller;import android.app.*;import android.os.Build;import android.net.Uri;import android.provider.DocumentsContract;
+public class InstallReceiver extends BroadcastReceiver{
+ public void onReceive(Context c,Intent i){
+  int st=i.getIntExtra(PackageInstaller.EXTRA_STATUS,-999);
+  String msg=i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+  String pkg=i.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME);
+  SharedPreferences p0=c.getSharedPreferences("sir",0);
+  if(pkg==null||pkg.isEmpty())pkg=p0.getString("pending_session_pkg","");
+  if(st==PackageInstaller.STATUS_PENDING_USER_ACTION){
+   Intent confirm=i.getParcelableExtra(Intent.EXTRA_INTENT);
+   if(confirm!=null){confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    try{c.startActivity(confirm);return;}
+    catch(Exception e){msg="INSTALL_BLOCKED: system confirmation could not open ("
+      +e.getMessage()+"). If the system installer is stopped, restore it in "
+      +"Settings or use Root mode.";st=PackageInstaller.STATUS_FAILURE;}}
+   else return;
+  }
+  boolean ok=st==PackageInstaller.STATUS_SUCCESS;
+  String result=(ok?"Installed ":"Install failed ")+(pkg==null?"":pkg)+(msg==null?"":" — "+msg);
+  SharedPreferences p=p0;
+  String h=p.getString("history","");
+  String[] lines=(System.currentTimeMillis()+"|Session: "+result+"\n"+h).split("\n");
+  StringBuilder sb=new StringBuilder();
+  for(int k=0;k<Math.min(100,lines.length);k++)if(!lines[k].trim().isEmpty())sb.append(lines[k]).append("\n");
+  SharedPreferences.Editor ed=p.edit().putString("history",sb.toString()).putString("last_result",result)
+   .putLong("last_session_time",System.currentTimeMillis())
+   .putString("last_session_pkg",pkg==null?"":pkg).putBoolean("last_session_ok",ok)
+   .putString("last_session_msg",msg==null?"":msg)
+   .remove("pending_session_pkg").remove("pending_session_id");
+  // Delete-after-install only fires here, on real success — never at commit time.
+  String delUri=p.getString("pending_delete_uri",""),delPkg=p.getString("pending_delete_pkg","");
+  if(!delUri.isEmpty()&&(pkg==null||delPkg.equals(pkg))){
+   ed.remove("pending_delete_uri").remove("pending_delete_pkg");
+   if(ok&&p.getBoolean("delete_after",false)){
+    try{DocumentsContract.deleteDocument(c.getContentResolver(),Uri.parse(delUri));}catch(Exception e){}
+   }
+  }
+  ed.apply();
+  if(p.getBoolean("notifications",true)){
+   NotificationManager nm=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
+   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(new NotificationChannel("install","Install results",NotificationManager.IMPORTANCE_DEFAULT));
+   Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(c,"install"):new Notification.Builder(c);
+   Intent open=new Intent(c,MainActivity.class);open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+   PendingIntent pi=PendingIntent.getActivity(c,0,open,PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=23?PendingIntent.FLAG_IMMUTABLE:0));
+   nm.notify(42,b.setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("Sleek Installer")
+    .setContentText(result).setAutoCancel(true).setContentIntent(pi).build());
+  }
+ }
+}

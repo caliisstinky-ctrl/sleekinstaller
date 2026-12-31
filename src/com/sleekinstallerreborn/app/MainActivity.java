@@ -1,0 +1,2329 @@
+package com.sleekinstallerreborn.app;
+// Sleek Installer v3.5.0 — original code/art. Organization inspired by public
+// InstallerX Revived + Universal Installer feature lists; nothing copied.
+import android.app.*;import android.content.*;import android.content.pm.*;import android.database.Cursor;
+import android.graphics.*;import android.graphics.drawable.*;import android.net.Uri;import android.os.*;
+import android.provider.*;import android.view.*;import android.widget.*;
+import java.io.*;import java.util.*;import java.util.zip.*;import java.security.MessageDigest;
+import org.json.*;
+
+public class MainActivity extends Activity{
+ static final String VER="v3.5.0";
+ static final String[] THEMES={"Sleek","Phantom Violet AMOLED","Nuage Serif Mono","Grid Glass","Terminal","Text List","Neutral Dark","Midnight Blue","Ember Dark"};
+ SharedPreferences p; LinearLayout root,content; TextView status;
+ Handler handler=new Handler(Looper.getMainLooper()); int hue=0,tab=0,subTab=0;
+ boolean restoredQueue=false,batchRunning=false,biometricOk=false; Job pendingObbJob=null;
+ // v2.4 double-open guards: one analysis per uri, one sheet, debounced intents
+ final Set<String> analyzing=new HashSet<>(),installingKeys=new HashSet<>();
+ final Map<String,Boolean> analyzingWantSheet=new HashMap<>();
+ ScrollView mainScroll=null;
+ Button sheetInstallBtn=null,sheetQueueBtn=null,sheetCancelBtn=null,sheetDoneBtn=null,sheetOpenBtn=null;
+ ProgressBar sheetProg=null; TextView sheetState=null;
+ String lastIntentSig=""; long lastIntentAt=0,lastSheetAt=0; String lastSheetKey="";
+ Dialog activeSheet=null; Job activeSheetJob=null; boolean sheetInstalling=false;
+ java.util.function.Consumer<String> installPhase=null; // Universal-style in-sheet progress
+ void phase(String t){java.util.function.Consumer<String> c=installPhase;if(c!=null)runOnUiThread(()->c.accept(t));}
+ String jobKey(Job j){return j==null?"":(j.sha!=null&&!j.sha.isEmpty()?j.sha:(j.uri==null?j.pkg:j.uri.toString()));}
+ Job queueFind(Uri uri,String sha){for(Job q:queue){
+   if(uri!=null&&q.uri!=null&&q.uri.toString().equals(uri.toString()))return q;
+   if(sha!=null&&!sha.isEmpty()&&sha.equals(q.sha))return q;}return null;}
+ static class Part{String name;File file;long size;boolean selected=true,obb=false;
+  String splitName=null,pkg="",signer="";long versionCode=-1;}
+ static class Job{Uri uri;String name="",pkg="?",label="?",version="?";List<Part> parts=new ArrayList<>();
+  int targetSdk=0,minSdk=0;long versionCode=0,totalSize=0;String[] perms=new String[0];
+  String sha="",signerSha="",installedVersion="",riskNotes="",inspect="",manifestStrings="";
+  long installedCode=-1;int risk=0,sigMatch=-1;boolean debuggable=false,testOnly=false,downgrade=false,xposed=false;
+  Drawable icon;File sourceFile;}
+ List<Job> queue=new ArrayList<>();
+ List<ApplicationInfo> appCache=null; String appFilter=""; boolean showSystemApps=false;
+ int BG=0xFF000000,BG2=0xFF120A24,CARD=0xFF1A0B26,CARD2=0xFF0D0618,ACC=0xFFA86BFF,
+     PINK=0xFFFF6BCE,TEXT=0xFFF5F0FF,MUT=0xFFB8ADD1,LINE=0x40E8B7FF,OK=0xFF34D399,WARN=0xFFFBBF24,
+     PRIMARY=0xFFA86BFF,SEL=0xFF1A0F2E,SURFACE=0xFF120A24,LAVENDER=0xFFE8B7FF,RAD=24;
+ boolean LOWER=false,SLEEK=true; int FONT=2; //0 serif/mono 1 mono 2 sans
+ Typeface POP,POP_MED,POP_SEMI;
+ Typeface poppins(boolean bold){if(POP==null){try{
+   POP=getResources().getFont(R.font.poppins_regular);
+   POP_MED=getResources().getFont(R.font.poppins_medium);
+   POP_SEMI=getResources().getFont(R.font.poppins_semibold);}catch(Exception e){POP=Typeface.SANS_SERIF;POP_MED=POP;POP_SEMI=POP;}}
+  return bold?POP_SEMI:POP;}
+ void applyPoppins(View v){if(v instanceof TextView){TextView t=(TextView)v;
+   boolean bold=t.getTypeface()!=null&&(t.getTypeface().getStyle()&Typeface.BOLD)!=0;
+   t.setTypeface(poppins(bold));}
+  if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;
+   for(int i=0;i<g.getChildCount();i++)applyPoppins(g.getChildAt(i));}}
+ // Install kind: 0 new, 1 update, 2 reinstall (same), 3 downgrade
+ int kind(Job j){if(j.installedCode<0)return 0;
+  if(j.versionCode>j.installedCode)return 1;
+  if(j.versionCode<j.installedCode)return 3;return 2;}
+ String verb(Job j){return new String[]{"Install","Update","Reinstall","Downgrade"}[kind(j)];}
+ String verbIng(Job j){return new String[]{"Installing","Updating","Reinstalling","Downgrading"}[kind(j)];}
+ String verbDone(Job j){return new String[]{"Installed","Updated","Reinstalled","Downgraded"}[kind(j)];}
+ String kindLine(Job j){int k=kind(j);
+  if(k==0)return "New install  •  "+j.version+" ("+j.versionCode+")";
+  String d=k==1?"newer":k==3?"older":"same version";
+  return verb(j)+"  •  "+j.installedVersion+" ("+j.installedCode+")  →  "
+   +j.version+" ("+j.versionCode+")  •  "+d;}
+
+ protected void onCreate(Bundle b){super.onCreate(b);p=getSharedPreferences("sir",0);applyTheme();build();
+  if(Build.VERSION.SDK_INT>=33)try{requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},1);}catch(Exception e){}
+  if(b==null)handleIntent(getIntent());restoreQueue();cleanupCache();}
+ protected void onResume(){super.onResume();
+  // Installed state goes stale while the system uninstall dialog is up:
+  // after uninstalling the old copy, a patched APK must stop warning
+  // about a signature mismatch that no longer exists.
+  boolean changed=false;
+  for(Job j:new ArrayList<>(queue)){int oldSig=j.sigMatch;long oldCode=j.installedCode;
+   refreshInstalled(j);if(j.sigMatch!=oldSig||j.installedCode!=oldCode)changed=true;}
+  if(changed&&activeSheetJob!=null&&activeSheet!=null&&activeSheet.isShowing()&&!sheetInstalling){
+   Job j=activeSheetJob;try{activeSheet.dismiss();}catch(Exception ignored){}
+   handler.postDelayed(()->showInstallPopup(j),350);}
+  else if(changed&&tab==1)build();}
+ protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);handleIntent(i);}
+ protected void onDestroy(){handler.removeCallbacksAndMessages(null);super.onDestroy();}
+ void applyTheme(){
+  // v3.4.0: Sleek dark glass is the default. Migrate once from the old
+  // default (or no choice); a theme picked afterwards is kept as-is.
+  if(!p.getBoolean("sleek_theme_default_v340",false)){
+   String cur=p.getString("theme",null);
+   if(cur==null||cur.equals("Phantom Violet AMOLED")||cur.equals("Phantom Violet"))
+    p.edit().putString("theme","Sleek").putString("accent","Preset")
+     .putBoolean("sleek_theme_default_v340",true).apply();
+   else p.edit().putBoolean("sleek_theme_default_v340",true).apply();}
+  String t=p.getString("theme","Sleek");
+  if(t.equals("Phantom Violet"))t="Phantom Violet AMOLED";
+  SLEEK=t.equals("Sleek");
+  LOWER=false;FONT=0;RAD=4;PINK=0xFFFF6BCE;TEXT=0xFFF5F0FF;OK=0xFF34D399;WARN=0xFFFBBF24;
+  SURFACE=0xFF120A24;LAVENDER=0xFFE8B7FF;
+  if(SLEEK){BG=0xFF000000;BG2=0xFF120A24;CARD=0xFF1A0B26;CARD2=0xFF0D0618;
+   ACC=0xFFA86BFF;PRIMARY=0xFFA86BFF;SEL=0xFF1A0F2E;MUT=0xFFB8ADD1;
+   LINE=0x40E8B7FF;RAD=24;FONT=2;}
+  else if(t.startsWith("Nuage")){BG=0xFF000000;BG2=0xFF000000;CARD=0xFF050505;CARD2=0xFF000000;ACC=0xFFFFFFFF;PRIMARY=0xFF1A1A1A;SEL=0xFF141414;MUT=0xFF9A9A9A;LINE=0x44FFFFFF;RAD=2;LOWER=true;}
+  else if(t.startsWith("Grid")){BG=0xFF05030D;BG2=0xFF0D0620;CARD=0xCC1B1038;CARD2=0x99120A28;ACC=0xFFC4B5FD;PRIMARY=0xFF3B1D7A;SEL=0xFF2A1658;MUT=0xFFB8AEE0;LINE=0x66C4B5FD;RAD=20;FONT=2;}
+  else if(t.startsWith("Terminal")){BG=0xFF000000;BG2=0xFF020A05;CARD=0xFF04140A;CARD2=0xFF020A05;ACC=0xFF4ADE80;PRIMARY=0xFF0B2E18;SEL=0xFF08240F;MUT=0xFF7FBF92;LINE=0x444ADE80;RAD=3;FONT=1;LOWER=true;}
+  else if(t.startsWith("Text")){BG=0xFF000000;BG2=0xFF050505;CARD=0xFF0A0A0C;CARD2=0xFF050505;ACC=0xFFA78BFA;PRIMARY=0xFF1C1430;SEL=0xFF171221;MUT=0xFFA8A3B8;LINE=0x33FFFFFF;RAD=10;FONT=2;}
+  else if(t.contains("Midnight")){BG=0xFF0B0F1A;BG2=0xFF070A12;CARD=0xFF161E30;CARD2=0xFF101827;ACC=0xFF38BDF8;PRIMARY=0xFF12314A;SEL=0xFF12263C;MUT=0xFF93A7C4;LINE=0x4438BDF8;RAD=14;FONT=2;}
+  else if(t.contains("Ember")){BG=0xFF140B08;BG2=0xFF0D0705;CARD=0xFF241610;CARD2=0xFF1A100B;ACC=0xFFF97316;PRIMARY=0xFF4A2410;SEL=0xFF331A0E;MUT=0xFFC4A48F;LINE=0x44F97316;RAD=14;FONT=2;}
+  else if(t.contains("Neutral")){BG=0xFF101014;BG2=0xFF0B0B0E;CARD=0xFF1C1C22;CARD2=0xFF15151A;ACC=0xFFA78BFA;PRIMARY=0xFF2A2438;SEL=0xFF23202E;MUT=0xFFA9A9B3;LINE=0x33FFFFFF;RAD=14;FONT=2;}
+  else{BG=0xFF000000;BG2=0xFF0A0518;CARD=0xFF140B28;CARD2=0xFF0B0618;ACC=0xFFC4B5FD;PRIMARY=0xFF6D28D9;SEL=0xFF2A1658;MUT=0xFFB8AEE0;LINE=0x55C4B5FD;RAD=22;FONT=2;}
+  String ac=p.getString("accent","Preset");
+  if(ac.equals("Pink"))ACC=0xFFFF6BCE;else if(ac.equals("Blue"))ACC=0xFF38BDF8;
+  else if(ac.equals("Green"))ACC=0xFF34D399;else if(ac.equals("Orange"))ACC=0xFFF97316;
+  else if(ac.equals("White"))ACC=0xFFF5F0FF;else if(ac.equals("Violet"))ACC=0xFFA86BFF;}
+ int dp(int v){return (int)(v*getResources().getDisplayMetrics().density);}
+ GradientDrawable grad(int c1,int c2,int r){GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{c1,c2});g.setCornerRadius(dp(r));return g;}
+ int corner(){String c=p.getString("corners","Rounded");
+  if(SLEEK)return c.equals("Soft")?28:c.equals("Extra round")?34:24;
+  return c.equals("Soft")?Math.max(RAD,18):c.equals("Extra round")?34:RAD;}
+int pad(){return p.getString("density","Comfortable").equals("Compact")?16:22;}
+// Sleek (default): true black, dark violet glass cards (24dp radius),
+// pink-to-violet pill buttons, lavender hairlines, fox accent.
+GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+   new int[]{p.getBoolean("glass",true)?CARD:CARD2,CARD2});
+  g.setCornerRadius(dp(SLEEK?corner():Math.min(corner(),16)));
+  g.setStroke(Math.max(1,dp(1)),SLEEK?0x33E8B7FF:((LINE&0x00FFFFFF)|0x22000000));return g;}
+ GradientDrawable glassBg(int r){GradientDrawable g=new GradientDrawable();
+  if(SLEEK){g.setColor(0xCC120A24);g.setStroke(Math.max(1,dp(1)),0x2EE8B7FF);}
+  else g.setColor(0x12FFFFFF);
+  g.setCornerRadius(dp(r>=999?999:(SLEEK?Math.min(r,24):Math.min(r,14))));return g;}
+ android.graphics.drawable.StateListDrawable pillState(boolean primary){
+  android.graphics.drawable.StateListDrawable st=new android.graphics.drawable.StateListDrawable();
+  GradientDrawable dis=new GradientDrawable();dis.setColor(0xFF241A3D);
+  dis.setStroke(Math.max(1,dp(1)),0x33E8B7FF);dis.setCornerRadius(dp(SLEEK?999:14));
+  GradientDrawable pr=pillBg(primary);pr.setAlpha(180);
+  st.addState(new int[]{-android.R.attr.state_enabled},dis);
+  st.addState(new int[]{android.R.attr.state_pressed},pr);
+  st.addState(new int[]{},pillBg(primary));return st;}
+ android.content.res.ColorStateList btnTextState(boolean primary){
+  int[][] states={{-android.R.attr.state_enabled},{}};
+  return new android.content.res.ColorStateList(states,
+   new int[]{0xFF8E84AC,primary?0xFFFFFFFF:TEXT});}
+ GradientDrawable pillBg(boolean primary){GradientDrawable g;
+  if(primary)g=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+   SLEEK?new int[]{PINK,ACC}:new int[]{0xFF5B21B6,0xFF7C3AED});
+  else{g=new GradientDrawable();
+   if(SLEEK){g.setColor(0xCC120A24);g.setStroke(Math.max(1,dp(1)),0x40E8B7FF);}
+   else g.setColor(0x14FFFFFF);}
+  g.setCornerRadius(dp(SLEEK?999:14));return g;}
+ GradientDrawable pageBg(){return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{BG,BG,BG2});}
+ View orbView(int size){View v=new View(this){protected void onDraw(Canvas c){
+   float w=getWidth(),h=getHeight(),cx=w/2f,cy=h/2f,r=Math.min(cx,cy);
+   Paint pt=new Paint(Paint.ANTI_ALIAS_FLAG);
+   if(SLEEK){ // fox accent: ears, gradient face, lavender muzzle
+    pt.setShader(new RadialGradient(cx,cy,r,new int[]{0x55FF6BCE,0x33A86BFF,0},
+     new float[]{0f,.6f,1f},Shader.TileMode.CLAMP));c.drawCircle(cx,cy,r,pt);pt.setShader(null);
+    Path ear=new Path();
+    pt.setColor(ACC);
+    ear.moveTo(w*.16f,h*.42f);ear.lineTo(w*.22f,h*.06f);ear.lineTo(w*.44f,h*.30f);ear.close();c.drawPath(ear,pt);
+    ear.reset();ear.moveTo(w*.84f,h*.42f);ear.lineTo(w*.78f,h*.06f);ear.lineTo(w*.56f,h*.30f);ear.close();c.drawPath(ear,pt);
+    pt.setColor(PINK);
+    ear.reset();ear.moveTo(w*.23f,h*.36f);ear.lineTo(w*.26f,h*.16f);ear.lineTo(w*.38f,h*.30f);ear.close();c.drawPath(ear,pt);
+    ear.reset();ear.moveTo(w*.77f,h*.36f);ear.lineTo(w*.74f,h*.16f);ear.lineTo(w*.62f,h*.30f);ear.close();c.drawPath(ear,pt);
+    Path face=new Path();face.moveTo(w*.14f,h*.36f);face.lineTo(w*.86f,h*.36f);
+    face.lineTo(w*.72f,h*.70f);face.lineTo(w*.50f,h*.95f);face.lineTo(w*.28f,h*.70f);face.close();
+    pt.setShader(new LinearGradient(0,h*.3f,w,h*.95f,PINK,ACC,Shader.TileMode.CLAMP));
+    c.drawPath(face,pt);pt.setShader(null);
+    Path muzzle=new Path();muzzle.moveTo(w*.33f,h*.63f);muzzle.lineTo(w*.67f,h*.63f);
+    muzzle.lineTo(w*.50f,h*.92f);muzzle.close();pt.setColor(LAVENDER);c.drawPath(muzzle,pt);
+    pt.setColor(0xFF120A24);
+    c.drawCircle(w*.36f,h*.50f,Math.max(2,dp(2)),pt);
+    c.drawCircle(w*.64f,h*.50f,Math.max(2,dp(2)),pt);
+    Path nose=new Path();nose.moveTo(w*.44f,h*.72f);nose.lineTo(w*.56f,h*.72f);
+    nose.lineTo(w*.50f,h*.81f);nose.close();c.drawPath(nose,pt);
+    pt.setColor(TEXT);
+    Path gem=new Path();gem.moveTo(cx,h*.36f);gem.lineTo(w*.56f,h*.46f);
+    gem.lineTo(cx,h*.56f);gem.lineTo(w*.44f,h*.46f);gem.close();c.drawPath(gem,pt);
+    return;}
+   pt.setShader(new RadialGradient(cx,cy,r,new int[]{0x66A78BFA,0x228B5CF6,0},new float[]{0f,.55f,1f},Shader.TileMode.CLAMP));c.drawCircle(cx,cy,r,pt);
+   pt.setShader(new RadialGradient(cx-r*.25f,cy-r*.3f,r*.62f,new int[]{0xFFEDE9FE,0xFFA78BFA,0xFF6D28D9,0xFF2E1065},new float[]{0f,.35f,.72f,1f},Shader.TileMode.CLAMP));c.drawCircle(cx,cy,r*.62f,pt);
+   pt.setShader(null);pt.setStyle(Paint.Style.STROKE);pt.setStrokeWidth(Math.max(1,dp(1)));pt.setColor(0x66FFFFFF);c.drawCircle(cx,cy,r*.62f,pt);
+   pt.setStyle(Paint.Style.FILL);pt.setColor(PINK);c.drawCircle(cx+r*.45f,cy-r*.45f,Math.max(2,dp(2)),pt);}};
+  v.setLayoutParams(new LinearLayout.LayoutParams(dp(size),dp(size)));return v;}
+ TextView eyebrow(String txt){TextView t=tv(txt.toUpperCase(Locale.ROOT),11,ACC,true);t.setLetterSpacing(0.14f);t.setPadding(0,dp(2),0,dp(6));
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMargins(0,0,0,dp(8));t.setLayoutParams(lp);return t;}
+ TextView tv(String s,int sp,int col,boolean bold){TextView t=new TextView(this);
+  t.setText(LOWER&&bold&&s.length()<48?s.toLowerCase(Locale.ROOT):s);
+  float fs=p.getString("font_scale","Normal").equals("Large")?1.15f:p.getString("font_scale","Normal").equals("Small")?0.9f:1f;t.setTextSize(sp*fs);t.setTextColor(col);
+  if(FONT==1)t.setTypeface(Typeface.MONOSPACE,bold?Typeface.BOLD:Typeface.NORMAL);
+  else if(FONT==0&&!SLEEK)t.setTypeface(Typeface.SERIF,bold?Typeface.BOLD:Typeface.NORMAL);
+  else t.setTypeface(poppins(bold));
+  t.setLetterSpacing(bold?-0.01f:0f);t.setLineSpacing(0,1.32f);
+  t.setSingleLine(false);t.setEllipsize(null);return t;}
+ Button btn(String s,boolean primary){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(primary?0xFFFFFFFF:TEXT);b.setTypeface(poppins(true));
+  b.setTextSize(14);b.setSingleLine(false);b.setEllipsize(null);b.setMinHeight(dp(52));b.setElevation(0);b.setMinimumWidth(0);b.setMinWidth(0);b.setBackground(pillState(primary));b.setTextColor(btnTextState(primary));b.setPadding(dp(16),dp(13),dp(16),dp(13));
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(6),0,dp(6));b.setLayoutParams(lp);return b;}
+ Button smallBtn(String s,boolean primary){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextSize(12);b.setTypeface(poppins(true));
+  b.setTextColor(primary?0xFFFFFFFF:TEXT);b.setSingleLine(false);b.setEllipsize(null);b.setElevation(0);b.setBackground(pillState(primary));b.setTextColor(btnTextState(primary));b.setPadding(dp(14),dp(9),dp(14),dp(9));b.setMinimumWidth(0);b.setMinWidth(0);b.setMinHeight(dp(42));
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(dp(4),dp(4),dp(4),dp(4));b.setLayoutParams(lp);return b;}
+ LinearLayout card(String title){LinearLayout c=new LinearLayout(this);c.setOrientation(LinearLayout.VERTICAL);
+  c.setBackground(cardBg());c.setPadding(dp(pad()),dp(pad()),dp(pad()),dp(pad()));
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,0,0,dp(16));c.setLayoutParams(lp);
+  c.setElevation(0);
+  if(title!=null){TextView h=tv(title,16,TEXT,true);h.setPadding(0,0,0,dp(14));c.addView(h);}content.addView(c);return c;}
+ String fmtSize(long n){if(n>=1073741824L)return String.format(Locale.US,"%.1f GB",n/1073741824.0);
+  if(n>=1048576)return String.format(Locale.US,"%.1f MB",n/1048576.0);
+  if(n>=1024)return String.format(Locale.US,"%.0f KB",n/1024.0);return n+" B";}
+ void setStatus(String s){if(status!=null)status.setText(s);p.edit().putString("last_result",s).apply();}
+ void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+ void copyText(String label,String s){ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+  cm.setPrimaryClip(ClipData.newPlainText(label,s));toast("Copied "+label);}
+
+ void haptic(View v){if(p.getBoolean("haptics",true))try{v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);}catch(Exception e){}}
+ void build(){
+  FrameLayout frame=new FrameLayout(this);frame.setBackground(pageBg());
+  ScrollView sv=new ScrollView(this);mainScroll=sv;
+  root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+  root.setPadding(dp(20),dp(28),dp(20),dp(132));sv.addView(root);frame.addView(sv);
+  String[] titles={"Sleek Installer","Queue","Apps","Settings","History"};
+  String[] subs={"Android packages, split packages, and bundles","Batch installs, split packages, and safety checks","Inspect, extract, and manage installed apps","Authorizer, install options, appearance, and safety","Recent installs and extractions"};
+  boolean miuix=p.getString("ui_style","Material").startsWith("Miuix");
+  LinearLayout hero=new LinearLayout(this);hero.setOrientation(LinearLayout.HORIZONTAL);
+  hero.setGravity(Gravity.CENTER_VERTICAL);hero.setPadding(0,dp(4),0,dp(20));
+  hero.addView(orbView(SLEEK?52:44));
+  LinearLayout ht2=new LinearLayout(this);ht2.setOrientation(LinearLayout.VERTICAL);ht2.setPadding(dp(16),0,0,0);
+  TextView title=tv(titles[tab],28,TEXT,true);ht2.addView(title);
+  TextView sub=tv(subs[tab],13,MUT,false);sub.setPadding(0,dp(4),0,0);ht2.addView(sub);
+  hero.addView(ht2,new LinearLayout.LayoutParams(0,-2,1));
+  TextView verChip=tv(VER,11,SLEEK?PINK:ACC,true);verChip.setBackground(glassBg(999));verChip.setPadding(dp(10),dp(5),dp(10),dp(5));
+  hero.addView(verChip);root.addView(hero);
+  status=tv(p.getString("last_result","Ready. Pick a package or open one from your file manager."),13,MUT,false);
+  status.setBackground(glassBg(14));status.setPadding(dp(18),dp(15),dp(18),dp(15));status.setLineSpacing(0,1.35f);
+  LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-1,-2);slp.setMargins(0,0,0,dp(16));
+  status.setLayoutParams(slp);if(tab==0)root.addView(status);
+  status.setOnLongClickListener(v->{haptic(v);copyText("status",status.getText().toString());return true;});
+  content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);root.addView(content);
+  if(tab==0)homeTab();else if(tab==1)queueTab();else if(tab==2)appsTab();else if(tab==3)settingsTab();else historyTab();
+  // floating bottom bar (InstallerX-style)
+  LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);
+  bar.setGravity(Gravity.CENTER_VERTICAL);
+  boolean floating=p.getBoolean("floating_bar",true);
+  GradientDrawable barBg=new GradientDrawable();
+  barBg.setColor(SLEEK?0xF2120A24:CARD);barBg.setCornerRadius(dp(floating?(SLEEK?28:20):0));
+  barBg.setStroke(Math.max(1,dp(1)),SLEEK?0x40E8B7FF:LINE);
+  bar.setBackground(barBg);
+  bar.setPadding(dp(6),dp(6),dp(6),dp(6));bar.setElevation(dp(8));
+  String[] names={"Home","Queue","Apps","Settings","History"};
+  String[] icons={"⌂","▦","▣","⚙","↺"};
+  boolean labels=p.getBoolean("bar_labels",true);
+  for(int i=0;i<names.length;i++){final int idx=i;
+   LinearLayout item=new LinearLayout(this);item.setOrientation(LinearLayout.VERTICAL);
+   item.setGravity(Gravity.CENTER);item.setPadding(dp(4),dp(8),dp(4),dp(8));item.setMinimumHeight(dp(62));
+   if(tab==i){GradientDrawable sel=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+     SLEEK?new int[]{PINK,ACC}:new int[]{0xFF4C1D95,0xFF6D28D9});
+    sel.setCornerRadius(dp(SLEEK?999:14));item.setBackground(sel);}
+   TextView ic=tv(icons[i],18,TEXT,true);ic.setGravity(Gravity.CENTER);item.addView(ic);
+   if(labels){TextView lb=tv(names[i],10,tab==i?TEXT:MUT,tab==i);lb.setGravity(Gravity.CENTER);item.addView(lb);}
+   if(i==1&&!queue.isEmpty()){TextView badge=tv(queue.size()+"",9,PINK,true);badge.setGravity(Gravity.CENTER);item.addView(badge);}
+   item.setOnClickListener(v->{haptic(v);tab=idx;build();});
+   item.setOnLongClickListener(v->{haptic(v);showCustomizeMenu();return true;});
+   bar.addView(item,new LinearLayout.LayoutParams(0,-2,1));}
+  FrameLayout.LayoutParams blp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+  if(floating)blp.setMargins(dp(16),0,dp(16),dp(16));
+  frame.addView(bar,blp);
+  applyPoppins(frame);
+  setContentView(frame);
+ }
+ void buildKeepScroll(){final int y=mainScroll==null?0:mainScroll.getScrollY();
+  build();if(mainScroll!=null)mainScroll.post(()->mainScroll.scrollTo(0,y));}
+ void showMenu(String title,String[] items,java.util.function.IntConsumer onPick){
+  Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+  LinearLayout sheet=new LinearLayout(this);sheet.setOrientation(LinearLayout.VERTICAL);
+  GradientDrawable bg=grad(CARD,CARD2,28);float r=dp(28);bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
+  bg.setStroke(Math.max(1,dp(1)),LINE);sheet.setBackground(bg);sheet.setPadding(dp(24),dp(16),dp(24),dp(20));
+  View handle=new View(this);handle.setBackground(glassBg(999));
+  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(dp(44),dp(5));
+  hlp.gravity=Gravity.CENTER_HORIZONTAL;hlp.setMargins(0,0,0,dp(10));handle.setLayoutParams(hlp);sheet.addView(handle);
+  sheet.addView(tv(title,17,TEXT,true));
+  ScrollView menuSv=new ScrollView(this);
+  LinearLayout menuRows=new LinearLayout(this);menuRows.setOrientation(LinearLayout.VERTICAL);
+  menuSv.addView(menuRows);
+  for(int i=0;i<items.length;i++){final int idx=i;
+   TextView row=tv(items[i],15,TEXT,false);row.setPadding(dp(4),dp(15),dp(4),dp(15));
+   row.setMinimumHeight(dp(52));
+   row.setOnClickListener(v->{d.dismiss();onPick.accept(idx);});menuRows.addView(row);}
+  sheet.addView(menuSv,new LinearLayout.LayoutParams(-1,
+   Math.min((int)(getResources().getDisplayMetrics().heightPixels*0.68),dp(56)*Math.max(1,items.length))));
+  applyPoppins(sheet);d.setContentView(sheet);
+  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+   WindowManager.LayoutParams lp=w.getAttributes();lp.width=-1;lp.gravity=Gravity.BOTTOM;w.setAttributes(lp);}
+  d.show();}
+ void showCustomizeMenu(){
+  showMenu("Customize Sleek",new String[]{
+   "UI style: "+p.getString("ui_style","Material"),
+   "Theme: "+p.getString("theme","Sleek"),
+   "Accent: "+p.getString("accent","Preset"),
+   (p.getBoolean("bar_labels",true)?"Hide":"Show")+" bottom-bar labels",
+   (p.getBoolean("floating_bar",true)?"Dock":"Float")+" bottom bar",
+   "Open Look settings"},idx->{
+   if(idx==0)cyclePref("ui_style",new String[]{"Material","Miuix-like","Phantom Glass"});
+   else if(idx==1){cyclePref("theme",THEMES);p.edit().putString("accent","Preset").apply();}
+   else if(idx==2)cyclePref("accent",new String[]{"Preset","Violet","Pink","Blue","Green","Orange","White"});
+   else if(idx==3)p.edit().putBoolean("bar_labels",!p.getBoolean("bar_labels",true)).apply();
+   else if(idx==4)p.edit().putBoolean("floating_bar",!p.getBoolean("floating_bar",true)).apply();
+   else{tab=3;subTab=2;}
+   applyTheme();build();});}
+ void cyclePref(String key,String[] opts){String cur=p.getString(key,opts[0]);int n=0;
+  for(int i=0;i<opts.length;i++)if(opts[i].equals(cur))n=(i+1)%opts.length;
+  p.edit().putString(key,opts[n]).apply();setStatus(key+": "+opts[n]);}
+ // ---------- Home ----------
+ boolean shizukuInstalled(){try{getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0);return true;}catch(Exception e){return false;}}
+ void homeTab(){
+  LinearLayout c=card(null);
+  boolean can=getPackageManager().canRequestPackageInstalls();
+  LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
+  head.addView(tv("✦",22,ACC,true));
+  LinearLayout ht=new LinearLayout(this);ht.setOrientation(LinearLayout.VERTICAL);ht.setPadding(dp(12),0,0,0);
+  ht.addView(tv(can?"Ready to install":"Install permission needed",19,TEXT,true));
+  String storageLine="";
+  try{android.os.StatFs fs=new android.os.StatFs(Environment.getDataDirectory().getPath());
+   storageLine="  •  "+fmtSize(fs.getAvailableBytes())+" free";}catch(Exception ignored){}
+  ht.addView(tv(p.getString("mode","Session (system)")+"  •  "+queue.size()+" queued"+storageLine,13,MUT,false));
+  head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));
+  head.addView(tv("●",14,can?OK:WARN,true));c.addView(head);
+  LinearLayout stats=new LinearLayout(this);stats.setOrientation(LinearLayout.HORIZONTAL);
+  stats.setPadding(0,dp(16),0,dp(2));
+  String hist=p.getString("history","");int histN=hist.trim().isEmpty()?0:hist.trim().split("\n").length;
+  String[][] st={{"Queued",queue.size()+""},{"History",histN+""},
+   {"Permission",can?"Allowed":"Needed"}};
+  for(int i=0;i<st.length;i++){LinearLayout cell=new LinearLayout(this);
+   cell.setOrientation(LinearLayout.VERTICAL);cell.setBackground(glassBg(16));
+   cell.setPadding(dp(14),dp(12),dp(14),dp(12));cell.setMinimumHeight(dp(64));
+   cell.addView(tv(st[i][0],10,MUT,true));
+   TextView vv=tv(st[i][1],15,i==2&&!can?WARN:TEXT,true);vv.setPadding(0,dp(2),0,0);cell.addView(vv);
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+   lp.setMargins(i==0?0:dp(6),0,i==2?0:dp(6),0);cell.setLayoutParams(lp);stats.addView(cell);}
+  c.addView(stats);
+  if(!can){Button u=btn("Allow install unknown apps (this app)",true);
+   u.setOnClickListener(v->{try{startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}catch(Exception e){setStatus(e.getMessage());}});c.addView(u);}
+  LinearLayout pk=card("Install a package");
+  Button b1=btn("Browse packages — APK / APKS / APKM / XAPK",true);
+  b1.setOnClickListener(v->pickFiles(true));pk.addView(b1);
+  LinearLayout prow=new LinearLayout(this);prow.setOrientation(LinearLayout.HORIZONTAL);
+  Button b0=smallBtn("Find in Downloads",false);
+  b0.setOnClickListener(v->findPackages());prow.addView(b0);
+  Button b2=smallBtn("Browse all files",false);
+  b2.setOnClickListener(v->pickFiles(false));prow.addView(b2);
+  pk.addView(prow);
+  if(!queue.isEmpty()){Button b3=btn("Open queue ("+queue.size()+")",false);
+   b3.setOnClickListener(v->{tab=1;build();});pk.addView(b3);}
+  pk.addView(tv("Patched apps (Morphe and similar) install as-is — Sleek never modifies or re-signs your file. If the original app is still installed, Android needs it uninstalled first; Sleek will tell you.",12,MUT,false));
+  pk.addView(tv("Or open a package from any file manager / browser and choose Sleek Installer → Always.",12,MUT,false));
+  LinearLayout r=card("Recent");
+  String h=p.getString("history","");
+  if(h.isEmpty())r.addView(tv("Nothing yet. Installs and failures land here.",13,MUT,false));
+  else{String[] lines=h.split("\n");for(int i=0;i<Math.min(4,lines.length);i++){TextView hl=tv(historyLine(lines[i]),13,TEXT,false);hl.setPadding(0,dp(4),0,dp(4));hl.setLineSpacing(0,1.25f);r.addView(hl);}}
+ }
+ String historyLine(String line){String[] parts=line.split("\\|",2);String when="";
+  try{when=new java.text.SimpleDateFormat("MMM d, h:mm a",Locale.US).format(new Date(Long.parseLong(parts[0])));}catch(Exception e){}
+  return when+"  "+(parts.length>1?parts[1]:line);}
+
+ // ---------- Queue ----------
+ void queueTab(){
+  LinearLayout c=card("Package queue");
+  c.addView(tv(queue.isEmpty()?"No packages queued. Batch picking supported — installs run one at a time, in order."
+   :queue.size()+" packages queued. Batch install runs sequentially and waits for each result.",14,MUT,false));
+  Button pick=btn("Pick packages",true);pick.setOnClickListener(v->pickFiles());c.addView(pick);
+  if(queue.size()>1){Button all=btn(batchRunning?"Batch running…":"Install all queued ("+queue.size()+")",true);
+   all.setEnabled(!batchRunning);all.setOnClickListener(v->batchInstall());c.addView(all);}
+  if(!queue.isEmpty()){Button clear=btn("Clear queue",false);
+   clear.setOnClickListener(v->{for(Job q:new ArrayList<>(queue))deleteJobCache(q);
+    queue.clear();saveQueueUris();build();setStatus("Queue cleared.");});c.addView(clear);}
+  Set<String> seen=new HashSet<>();
+  for(Job j:new ArrayList<>(queue)){
+   boolean dup=!seen.add(j.pkg);
+   LinearLayout jc=card(j.label+"  "+j.version+(dup?"  ⚠ duplicate in queue":""));
+   jc.setOnLongClickListener(v->{haptic(v);
+    showMenu(j.label,new String[]{"Install","Details","Copy package name","Copy SHA-256","Save per-app profile","Add to blacklist","Remove from queue"},idx->{
+     if(idx==0)requestInstall(j,false);else if(idx==1)showDetails(j);
+     else if(idx==2)copyText("package",j.pkg);else if(idx==3)copyText("SHA-256",j.sha);
+     else if(idx==4){p.edit().putString("profile_pkg_"+j.pkg,serializeOptions()).apply();toast("Per-app profile saved");}
+     else if(idx==5){String bl=p.getString("blacklist","");
+      if(!bl.contains(j.pkg))p.edit().putString("blacklist",bl.isEmpty()?j.pkg:bl+","+j.pkg).apply();
+      setStatus("Blacklisted "+j.pkg);}
+     else{queue.remove(j);saveQueueUris();deleteJobCache(j);build();}});return true;});
+   jc.addView(tv(j.name+"\n"+j.pkg+" • "+fmtSize(j.totalSize)
+    +"\n"+kindLine(j)
+    +(j.sigMatch==0?"\n⚠ Different signature than installed copy — uninstall the old copy first (normal for patched apps)":""),13,MUT,false));
+   if(j.risk>20)jc.addView(tv("Offline risk "+j.risk+"/100 — "+j.riskNotes,13,j.risk>50?PINK:WARN,true));
+   jc.addView(tv("Parts (tap to toggle):",13,ACC,true));
+   Part baseP=basePart(j);
+   for(Part part:j.parts){CheckBox cb=new CheckBox(this);
+    boolean isBase=part==baseP;
+    if(isBase)part.selected=true;
+    cb.setText((part.obb?"OBB  ":"APK  ")+part.name+"  ("+fmtSize(part.size)+")"+(isBase?"  •  base, required":""));cb.setTextColor(TEXT);
+    cb.setButtonTintList(android.content.res.ColorStateList.valueOf(ACC));cb.setChecked(part.selected);
+    cb.setEnabled(!isBase);
+    cb.setOnCheckedChangeListener((v,chk)->part.selected=chk);jc.addView(cb);}
+   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+   Button det=smallBtn("Details",false);det.setOnClickListener(v->showDetails(j));row.addView(det);
+   Button rem=smallBtn("Remove",false);rem.setOnClickListener(v->{queue.remove(j);saveQueueUris();deleteJobCache(j);build();});row.addView(rem);
+   Button ins=smallBtn(p.getBoolean("confirm_install",true)?"Review & "+verb(j).toLowerCase(Locale.ROOT):verb(j),true);
+   ins.setOnClickListener(v->requestInstall(j,false));row.addView(ins);
+   jc.addView(row);
+  }
+ }
+ void pickFiles(){pickFiles(false);}
+ void pickFiles(boolean packagesOnly){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);
+  // No MIME restriction: .apks/.apkm/.xapk often have no registered type and
+  // pickers grey them out. Sleek sniffs file content instead of trusting names.
+  i.setType("*/*");
+  i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+  try{startActivityForResult(i,7);}catch(Exception e){setStatus("No file picker: "+e.getMessage());}}
+ protected void onActivityResult(int req,int res,Intent data){super.onActivityResult(req,res,data);
+  if(req==21){biometricOk=(res==RESULT_OK);
+   setStatus(biometricOk?"Device authentication OK — tap Install again.":"Device authentication cancelled.");
+   return;}
+  if(res!=RESULT_OK||data==null)return;
+  if(req==7){LinkedHashSet<Uri> uris=new LinkedHashSet<>();
+   if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++){Uri u=data.getClipData().getItemAt(i).getUri();if(u!=null)uris.add(u);}
+   if(data.getData()!=null)uris.add(data.getData());
+   for(Uri u:uris)addUri(u,true);}
+  else if(req==13&&data.getData()!=null&&pendingObbJob!=null)attachObb(pendingObbJob,data.getData());
+  else if(req==11&&data.getData()!=null)exportBackup(data.getData());
+  else if(req==12&&data.getData()!=null)importBackup(data.getData());}
+ void handleIntent(Intent i){if(i==null)return;
+  String act=i.getAction();if(act==null||act.equals(Intent.ACTION_MAIN))return;
+  // File managers put the SAME uri in data, EXTRA_STREAM and ClipData.
+  // Collect into a set or every file opens 2-3 times.
+  LinkedHashSet<String> seen=new LinkedHashSet<>();List<Uri> uris=new ArrayList<>();
+  java.util.function.Consumer<Uri> add=u->{if(u!=null&&seen.add(u.toString()))uris.add(u);};
+  add.accept(i.getData());
+  if(i.hasExtra(Intent.EXTRA_STREAM)){Object o=i.getParcelableExtra(Intent.EXTRA_STREAM);
+   if(o instanceof Uri)add.accept((Uri)o);
+   else if(o instanceof ArrayList)for(Object x:(ArrayList)o)if(x instanceof Uri)add.accept((Uri)x);}
+  if(i.getClipData()!=null)for(int k=0;k<i.getClipData().getItemCount();k++)add.accept(i.getClipData().getItemAt(k).getUri());
+  if(uris.isEmpty())return;
+  String sig=act+"|"+seen;long now=System.currentTimeMillis();
+  if(sig.equals(lastIntentSig)&&now-lastIntentAt<3000){setStatus("duplicate open ignored");return;}
+  lastIntentSig=sig;lastIntentAt=now;
+  int gf=i.getFlags();
+  for(Uri u:uris){
+   if((gf&Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)!=0)
+    try{getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception e){}
+   addUri(u,true,true);}}
+ String displayName(Uri u){String n=null;
+  try(Cursor c=getContentResolver().query(u,null,null,null,null)){
+   if(c!=null&&c.moveToFirst()){int idx=c.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(idx>=0)n=c.getString(idx);}}catch(Exception e){}
+  if(n==null||n.isEmpty()){n=u.getLastPathSegment();if(n==null)n="package";}
+  return n;}
+ void addUri(Uri uri,boolean showPopup){addUri(uri,showPopup,false);}
+ void addUri(Uri uri,boolean showPopup,boolean forceSheet){addUri(uri,showPopup,forceSheet,false);}
+ void addUri(Uri uri,boolean showPopup,boolean forceSheet,boolean quietRestore){
+  if(uri==null)return;String key=uri.toString();
+  Job existing=queueFind(uri,null);
+  // A file re-opened from a file manager may have been replaced at the same
+  // URI (re-downloaded patched build) — re-analyze instead of showing the
+  // stale job/parts. Same-content is caught by SHA below.
+  if(existing!=null&&!forceSheet){if(!quietRestore)setStatus("already queued: "+existing.label);
+   if(showPopup)showInstallPopup(existing);return;}
+  synchronized(analyzing){
+   if(!analyzing.add(key)){
+    // Already being analyzed (e.g. queue restore at launch). Remember that
+    // this open wants the sheet, or the tap/open silently does nothing.
+    if(showPopup||forceSheet)analyzingWantSheet.put(key,true);
+    if(!quietRestore)setStatus("opening "+displayName(uri)+"…");return;}
+   if(showPopup||forceSheet)analyzingWantSheet.put(key,true);}
+  try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception e){}
+  if(!quietRestore){setStatus("analyzing "+displayName(uri)+"…");phase("analyzing "+displayName(uri)+"…");}
+  new Thread(()->{try{Job j=analyze(uri);
+    runOnUiThread(()->{boolean wantSheet;
+     synchronized(analyzing){analyzing.remove(key);
+      wantSheet=Boolean.TRUE.equals(analyzingWantSheet.remove(key));}
+     Job dup=queueFind(uri,j.sha);
+     if(dup!=null&&dup.sha.equals(j.sha)){deleteJobCache(j);
+      if(!quietRestore)setStatus("already queued: "+dup.label);
+      if(wantSheet||showPopup||forceSheet)showInstallPopup(dup);return;}
+     if(dup!=null){queue.remove(dup);deleteJobCache(dup);} // replaced file, same URI
+     queue.add(j);saveQueueUris();
+     String prof=p.getString("profile_pkg_"+j.pkg,"");
+     if(p.getBoolean("per_app_profiles",true)&&!prof.isEmpty()){applyProfileString(prof);
+      if(!quietRestore)setStatus("Per-app profile applied for "+j.pkg);}
+     if(quietRestore&&!wantSheet){if(tab==1)build();return;}
+     if(!forceSheet&&!wantSheet)tab=1;
+     build();setStatus("Ready: "+j.label+" "+j.version+" ("+j.parts.size()+" parts, risk "+j.risk+"/100)");
+     if(forceSheet){String pres=p.getString("presentation","Dialog");
+      if(pres.startsWith("Ignore")){queue.remove(j);saveQueueUris();deleteJobCache(j);
+       setStatus("Ignored install request (presentation=Ignore): "+j.label);
+       recordHistory("Ignored request: "+j.label+" "+j.version);build();}
+      else if(pres.startsWith("Background")){tab=1;build();
+       setStatus("Queued in background: "+j.label+" — open Queue to install.");}
+      else showInstallPopup(j,pres.startsWith("Dialog auto"));}
+     else if(showPopup&&p.getBoolean("auto_install",false))requestInstall(j,true);
+     else if(showPopup||wantSheet)showInstallPopup(j);});
+   }catch(Exception e){synchronized(analyzing){analyzing.remove(key);analyzingWantSheet.remove(key);}
+    runOnUiThread(()->{if(quietRestore)return;
+     setStatus("analyze failed: "+e.getMessage());
+     new AlertDialog.Builder(this).setTitle("Couldn't read that file")
+      .setMessage(e.getMessage()+"\n\nPick it with the file picker (grants access), or allow all-files access so Downloads can be read directly.")
+      .setPositiveButton("Pick file", (d,w)->pickFiles(true))
+      .setNeutralButton("All-files access",(d,w)->requestAllFiles())
+      .setNegativeButton("Cancel",null).show();});}}).start();}
+ void deleteJobCache(Job j){try{
+   java.util.Set<File> keep=new HashSet<>();
+   for(Job q:queue)for(Part part:q.parts)if(part.file!=null)keep.add(part.file.getParentFile());
+   if(j.sourceFile!=null){File dir=j.sourceFile.getParentFile();
+    if(dir!=null&&!keep.contains(dir))deleteTree(dir);}
+  }catch(Exception ignored){}}
+ void deleteTree(File f){if(f==null||!f.exists())return;
+  if(f.isDirectory()){File[] kids=f.listFiles();if(kids!=null)for(File k:kids)deleteTree(k);}
+  f.delete();}
+ void cleanupCache(){new Thread(()->{try{
+   java.util.Set<String> keep=new HashSet<>();
+   for(Job q:queue)for(Part part:q.parts)if(part.file!=null&&part.file.getParentFile()!=null)
+    keep.add(part.file.getParentFile().getAbsolutePath());
+   File[] kids=getCacheDir().listFiles();
+   if(kids!=null)for(File k:kids)
+    if((k.getName().startsWith("job")||k.getName().startsWith("obb"))
+       &&!keep.contains(k.getAbsolutePath())
+       &&System.currentTimeMillis()-k.lastModified()>3600000)deleteTree(k);
+  }catch(Exception ignored){}}).start();}
+ void saveQueueUris(){StringBuilder sb=new StringBuilder();Set<String> seen=new HashSet<>();
+  for(Job j:queue)if(j.uri!=null&&seen.add(j.uri.toString()))sb.append(j.uri.toString()).append("\n");
+  p.edit().putString("queue_uris",sb.toString()).apply();}
+ void restoreQueue(){if(restoredQueue)return;restoredQueue=true;
+  if(!p.getBoolean("restore_queue",true))return;
+  String s=p.getString("queue_uris","");if(s.isEmpty())return;
+  for(String line:s.split("\n"))if(!line.trim().isEmpty())
+   try{Uri u=Uri.parse(line.trim());
+    if(queueFind(u,null)==null)addUri(u,false,false,true);}catch(Exception e){}}
+
+
+ void requestAllFiles(){
+  if(Build.VERSION.SDK_INT>=30){
+   if(Environment.isExternalStorageManager()){setStatus("All-files access already granted — open the APK again.");return;}
+   try{Intent i=new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+     Uri.parse("package:"+getPackageName()));startActivity(i);return;}catch(Exception e){}
+   try{startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));return;}catch(Exception e){}
+  }
+  try{requestPermissions(new String[]{"android.permission.READ_EXTERNAL_STORAGE"},2);}catch(Exception e){}
+  setStatus("Grant storage access, then open the APK again.");}
+ // Copy uri -> src hashing as we go. Fallbacks for grant-less Downloads
+ // URIs (content://media/external/downloads/NNN with no FLAG_GRANT):
+ // 1) content stream 2) MediaStore DATA path direct 3) root cp of the
+ // resolved path, else newest matching name in /sdcard/Download.
+ void copySource(Uri uri,File src,MessageDigest md,byte[] buf)throws Exception{
+  Exception first=null;
+  try(InputStream in=getContentResolver().openInputStream(uri)){
+   if(in==null)throw new Exception("Cannot open file");
+   try(OutputStream out=new FileOutputStream(src)){
+    int n;while((n=in.read(buf))>0){out.write(buf,0,n);md.update(buf,0,n);}}
+   if(src.length()>0)return;
+  }catch(Exception e){first=e;}
+  // Resolve a real path: file://, MediaStore DATA, or display name.
+  String path=null,name=displayName(uri);
+  if("file".equals(uri.getScheme()))path=uri.getPath();
+  if(path==null)try(Cursor c=getContentResolver().query(uri,
+    new String[]{MediaStore.MediaColumns.DATA,MediaStore.MediaColumns.DISPLAY_NAME},null,null,null)){
+   if(c!=null&&c.moveToFirst()){
+    int di=c.getColumnIndex(MediaStore.MediaColumns.DATA);
+    if(di>=0)path=c.getString(di);
+    int ni=c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+    if(ni>=0&&c.getString(ni)!=null)name=c.getString(ni);}}catch(Exception e){}
+  if(path!=null){
+   File pf=new File(path);
+   if(pf.canRead()){hashCopy(pf,src,md,buf);if(src.length()>0)return;}
+  }
+  // Root copy (Cali runs Root authorizer): resolved path first,
+  // then exact name in Download dirs, newest first.
+  StringBuilder cmd=new StringBuilder();
+  if(path!=null)cmd.append("cp ").append(shellQuote(path)).append(" ")
+    .append(shellQuote(src.getAbsolutePath())).append(" 2>/dev/null; ");
+  cmd.append("if [ ! -s ").append(shellQuote(src.getAbsolutePath())).append(" ]; then ")
+     .append("for d in /sdcard/Download /storage/emulated/0/Download; do ")
+     .append("f=$(ls -t \"$d\"/").append(shellQuote(name)).append(" 2>/dev/null | head -1); ")
+     .append("[ -n \"$f\" ] && cp \"$f\" ").append(shellQuote(src.getAbsolutePath()))
+     .append(" && break; done; fi; chmod 644 ").append(shellQuote(src.getAbsolutePath()))
+     .append("; wc -c < ").append(shellQuote(src.getAbsolutePath()));
+  try{runSu(cmd.toString());}catch(Exception e){}
+  if(src.length()>0){
+   long expected=-1;
+   try(Cursor c=getContentResolver().query(uri,
+     new String[]{MediaStore.MediaColumns.SIZE},null,null,null)){
+    if(c!=null&&c.moveToFirst()){int si=c.getColumnIndex(MediaStore.MediaColumns.SIZE);
+     if(si>=0)expected=c.getLong(si);}}catch(Exception ignored){}
+   if(expected>0&&src.length()!=expected){
+    src.delete();
+    throw new Exception("Copied file size ("+src.length()+") does not match the "
+     +"original ("+expected+") — refusing to install the wrong or partial file. "
+     +"Pick it with the file picker instead.");}
+   md.reset();
+   try(InputStream in=new FileInputStream(src)){int n;while((n=in.read(buf))>0)md.update(buf,0,n);}
+   return;}
+  throw first!=null?first:new Exception("Cannot open file");}
+ void hashCopy(File from,File to,MessageDigest md,byte[] buf)throws Exception{
+  md.reset();
+  try(InputStream in=new FileInputStream(from);OutputStream out=new FileOutputStream(to)){
+   int n;while((n=in.read(buf))>0){out.write(buf,0,n);md.update(buf,0,n);}}}
+ // ---------- Analyze / inspect ----------
+ Job analyze(Uri uri)throws Exception{
+  Job j=new Job();j.uri=uri;j.name=displayName(uri);
+  File dir=new File(getCacheDir(),"job"+System.currentTimeMillis()+"_"+Math.abs(uri.hashCode()));dir.mkdirs();
+  File src=new File(dir,"source.bin");j.sourceFile=src;
+  byte[] buf=new byte[65536];MessageDigest md=MessageDigest.getInstance("SHA-256");
+  copySource(uri,src,md,buf);
+  StringBuilder sb=new StringBuilder();for(byte bb:md.digest())sb.append(String.format("%02x",bb));j.sha=sb.toString();
+  if(src.length()==0)throw new Exception("Empty file");
+  // Sniff content, not extension (handles .apk.1, octet-stream shares, renamed bundles).
+  boolean isZip=false;try(InputStream in=new FileInputStream(src)){byte[] magic=new byte[4];
+   if(in.read(magic)==4)isZip=magic[0]=='P'&&magic[1]=='K';}
+  if(!isZip)throw new Exception("Not an APK/archive (no ZIP signature)");
+  boolean hasManifest=false,hasNestedApk=false,bundleMarker=false;
+  try(ZipFile z=new ZipFile(src)){Enumeration<? extends ZipEntry> en=z.entries();
+   while(en.hasMoreElements()){String en2=en.nextElement().getName();String el=en2.toLowerCase(Locale.ROOT);
+    if(en2.equals("AndroidManifest.xml"))hasManifest=true;
+    if(el.endsWith(".apk"))hasNestedApk=true;
+    if(el.equals("toc.pb")||el.equals("info.json")||el.equals("manifest.json"))bundleMarker=true;}}
+  // A patched single APK may embed .apk assets — root manifest wins unless
+  // this is really a bundle. Never drop the outer APK, never modify bytes.
+  if(hasManifest&&!(bundleMarker&&hasNestedApk)){Part part=new Part();part.name=j.name.replaceAll("\\.1$","");part.file=src;part.size=src.length();j.parts.add(part);}
+  else{Set<String> used=new HashSet<>();long extracted=0;int count=0;
+   try(ZipInputStream z=new ZipInputStream(new FileInputStream(src))){ZipEntry e;
+    while((e=z.getNextEntry())!=null){if(e.isDirectory())continue;
+     String el=e.getName().toLowerCase(Locale.ROOT);
+     if(!(el.endsWith(".apk")||el.endsWith(".obb")))continue;
+     if(++count>500)throw new Exception("Too many parts in archive (>500)");
+     Part part=new Part();part.obb=el.endsWith(".obb");
+     String base=new File(e.getName()).getName();String unique=base;int k=1;
+     while(!used.add(unique.toLowerCase(Locale.ROOT)))unique=(k++)+"_"+base;
+     part.name=unique;part.file=new File(dir,unique);
+     try(OutputStream out=new FileOutputStream(part.file)){int n;
+      while((n=z.read(buf))>0){out.write(buf,0,n);extracted+=n;
+       if(extracted>4L*1024*1024*1024)throw new Exception("Archive expands beyond 4 GB — refused");}}
+     part.size=part.file.length();if(part.size>0)j.parts.add(part);}}}
+  if(j.parts.isEmpty())throw new Exception("No APK found inside (supported: APK, APKS, APKM, XAPK, APK+, ZIP)");
+  readPartInfos(j);
+  smartSelect(j);
+  Part base=basePart(j);
+  if(base!=null)readPackageInfo(j,base);
+  for(Part part:j.parts)j.totalSize+=part.size;
+  scan(j);return j;
+ }
+ Part basePart(Job j){
+  for(Part part:j.parts)if(!part.obb&&part.splitName==null&&!part.pkg.isEmpty())return part;
+  Part best=null;
+  for(Part part:j.parts){if(part.obb)continue;String n=part.name.toLowerCase(Locale.ROOT);
+   if(n.equals("base.apk")||n.endsWith("_base.apk")||n.endsWith(".base.apk"))return part;}
+  for(Part part:j.parts){if(part.obb)continue;String n=part.name.toLowerCase(Locale.ROOT);
+   if(configToken(n)!=null)continue;
+   if(best==null||part.size>best.size)best=part;}
+  if(best==null)for(Part part:j.parts)if(!part.obb&&(best==null||part.size>best.size))best=part;
+  return best;}
+ void readPartInfos(Job j){
+  for(Part part:j.parts){if(part.obb)continue;
+   try{PackageInfo pi=getPackageManager().getPackageArchiveInfo(
+     part.file.getAbsolutePath(),pmFlags());
+    if(pi==null)continue;
+    part.pkg=pi.packageName==null?"":pi.packageName;
+    part.versionCode=Build.VERSION.SDK_INT>=28?pi.getLongVersionCode():pi.versionCode;
+    part.signer=signerDigest(pi);
+    if(pi.applicationInfo!=null)try{Object sn=pi.applicationInfo.getClass()
+      .getField("splitName").get(pi.applicationInfo);
+     if(sn!=null)part.splitName=String.valueOf(sn);}catch(Exception ignored){}
+   }catch(Exception ignored){}}}
+ // Config-split token from any common naming: split_config.X.apk,
+ // config.X.apk, pkg.config.X.apk. Null = not a config split.
+ String configToken(String lowerName){
+  String n=lowerName;
+  if(n.endsWith(".apk"))n=n.substring(0,n.length()-4);
+  int i=n.indexOf("split_config.");if(i>=0)return n.substring(i+13);
+  i=n.indexOf(".config.");if(i>=0)return n.substring(i+8);
+  if(n.startsWith("config."))return n.substring(7);
+  return null;}
+ boolean isAbiToken(String t){return t.equals("arm64_v8a")||t.equals("armeabi_v7a")
+  ||t.equals("armeabi")||t.equals("x86_64")||t.equals("x86");}
+ boolean isDensityToken(String t){return t.endsWith("dpi");}
+ boolean isLangToken(String t){return t.matches("[a-z]{2,3}(_[a-z]{2})?");}
+ void smartSelect(Job j){if(!p.getBoolean("smart_splits",true))return;
+  String abi=Build.SUPPORTED_ABIS.length>0?Build.SUPPORTED_ABIS[0]:"";
+  String lang=Locale.getDefault().getLanguage();
+  String density=densityName();
+  // Inventory first: never deselect the last split of a required kind
+  // (old code dropped every density split when none matched exactly,
+  // and every language split except en/device — missing-split failures).
+  boolean hasExactAbi=false,hasExactDensity=false,hasWantedLang=false;
+  List<String> densities=new ArrayList<>();
+  for(Part part:j.parts){String t=configToken(part.name.toLowerCase(Locale.ROOT));
+   if(t==null)continue;
+   if(isAbiToken(t)&&abi.replace('-','_').equals(t))hasExactAbi=true;
+   if(isDensityToken(t)){densities.add(t);if(t.equals(density))hasExactDensity=true;}
+   if(isLangToken(t)&&(t.equals(lang)||t.equals("en")))hasWantedLang=true;}
+  String bestDensity=null;
+  if(!hasExactDensity&&!densities.isEmpty()){
+   int dev=dpiValue(density),bestScore=Integer.MAX_VALUE;
+   for(String d:densities){int v=dpiValue(d);if(v<=0)continue;
+    int score=v>=dev?v-dev:100000+(dev-v);
+    if(score<bestScore){bestScore=score;bestDensity=d;}}}
+  for(Part part:j.parts){
+   if(part.obb)continue;
+   String t=configToken(part.name.toLowerCase(Locale.ROOT));
+   if(t==null){part.selected=true;continue;} // base/feature splits: always keep
+   if(isAbiToken(t)){
+    String want=abi.replace('-','_');
+    if(hasExactAbi)part.selected=t.equals(want);
+    else part.selected=t.equals("armeabi_v7a")||t.equals("armeabi")
+      ||(want.startsWith("x86")&&t.equals("x86"));
+   }else if(isDensityToken(t)){
+    part.selected=t.equals("nodpi")||t.equals("anydpi")
+      ||(hasExactDensity?t.equals(density):t.equals(bestDensity));
+   }else if(isLangToken(t)){
+    part.selected=!hasWantedLang||t.equals(lang)||t.equals("en");
+   }else part.selected=true;}}
+ int dpiValue(String d){if(d.equals("ldpi"))return 120;if(d.equals("mdpi"))return 160;
+  if(d.equals("tvdpi"))return 213;if(d.equals("hdpi"))return 240;
+  if(d.equals("xhdpi"))return 320;if(d.equals("xxhdpi"))return 480;
+  if(d.equals("xxxhdpi"))return 640;return -1;}
+ String densityName(){int d=getResources().getDisplayMetrics().densityDpi;
+  if(d<=120)return "ldpi";if(d<=160)return "mdpi";if(d<=240)return "hdpi";
+  if(d<=320)return "xhdpi";if(d<=480)return "xxhdpi";return "xxxhdpi";}
+ int pmFlags(){int f=PackageManager.GET_PERMISSIONS|PackageManager.GET_META_DATA|PackageManager.GET_ACTIVITIES
+   |PackageManager.GET_SERVICES|PackageManager.GET_RECEIVERS|PackageManager.GET_PROVIDERS;
+  if(Build.VERSION.SDK_INT>=28)f|=PackageManager.GET_SIGNING_CERTIFICATES;
+  else f|=PackageManager.GET_SIGNATURES;return f;}
+ String signerDigest(PackageInfo pi){try{
+   byte[] cert=null;
+   if(Build.VERSION.SDK_INT>=28&&pi.signingInfo!=null){
+    android.content.pm.Signature[] sigs=pi.signingInfo.getApkContentsSigners();
+    if(sigs!=null&&sigs.length>0)cert=sigs[0].toByteArray();}
+   else if(pi.signatures!=null&&pi.signatures.length>0)cert=pi.signatures[0].toByteArray();
+   if(cert==null)return "";
+   MessageDigest md=MessageDigest.getInstance("SHA-256");StringBuilder sb=new StringBuilder();
+   for(byte bb:md.digest(cert))sb.append(String.format("%02x",bb));return sb.toString();
+  }catch(Exception e){return "";}}
+ void readPackageInfo(Job j,Part base){
+  PackageInfo pi=getPackageManager().getPackageArchiveInfo(base.file.getAbsolutePath(),pmFlags());
+  if(pi==null){j.label=j.name;return;}
+  j.pkg=pi.packageName;j.version=pi.versionName==null?"?":pi.versionName;
+  j.versionCode=Build.VERSION.SDK_INT>=28?pi.getLongVersionCode():pi.versionCode;
+  if(pi.applicationInfo!=null){ApplicationInfo ai=pi.applicationInfo;
+   ai.sourceDir=base.file.getAbsolutePath();ai.publicSourceDir=base.file.getAbsolutePath();
+   j.label=String.valueOf(getPackageManager().getApplicationLabel(ai));
+   if(j.label==null||j.label.isEmpty()||j.label.equals(j.pkg))j.label=j.name;
+   try{j.icon=ai.loadIcon(getPackageManager());}catch(Exception e){}
+   j.targetSdk=ai.targetSdkVersion;j.minSdk=ai.minSdkVersion;
+   j.debuggable=(ai.flags&ApplicationInfo.FLAG_DEBUGGABLE)!=0;
+   j.testOnly=(ai.flags&ApplicationInfo.FLAG_TEST_ONLY)!=0;
+   if(ai.metaData!=null&&(ai.metaData.containsKey("xposedmodule")||ai.metaData.containsKey("xposedminversion")))j.xposed=true;}
+  if(pi.requestedPermissions!=null)j.perms=pi.requestedPermissions;
+  j.signerSha=signerDigest(pi);
+  StringBuilder ins=new StringBuilder();
+  ins.append("Components: ").append(pi.activities==null?0:pi.activities.length).append(" activities, ")
+     .append(pi.services==null?0:pi.services.length).append(" services, ")
+     .append(pi.receivers==null?0:pi.receivers.length).append(" receivers, ")
+     .append(pi.providers==null?0:pi.providers.length).append(" providers\n");
+  if(pi.splitNames!=null&&pi.splitNames.length>0)
+   ins.append("Declared splits: ").append(String.join(", ",pi.splitNames)).append("\n");
+  ins.append(inspectZip(base.file));
+  j.inspect=ins.toString();
+  refreshInstalled(j);}
+ void refreshInstalled(Job j){
+  if(j.pkg==null||j.pkg.equals("?"))return;
+  try{PackageInfo cur=getPackageManager().getPackageInfo(j.pkg,pmFlags());
+   j.installedVersion=cur.versionName==null?"?":cur.versionName;
+   j.installedCode=Build.VERSION.SDK_INT>=28?cur.getLongVersionCode():cur.versionCode;
+   j.downgrade=j.versionCode<j.installedCode;
+   String curSigner=signerDigest(cur);
+   j.sigMatch=(!curSigner.isEmpty()&&!j.signerSha.isEmpty())
+     ?(curSigner.equals(j.signerSha)?1:0):-1;
+  }catch(Exception e){j.installedCode=-1;j.installedVersion="";j.downgrade=false;j.sigMatch=-1;}}
+ String inspectZip(File apk){StringBuilder s=new StringBuilder();
+  long dex=0,res=0,assets=0,nativeSize=0,other=0;int dexCount=0;List<String> libs=new ArrayList<>();
+  boolean v1=false;String alignNote="16 KB page alignment: no 64-bit native libs";
+  try(ZipFile z=new ZipFile(apk)){Enumeration<? extends ZipEntry> en=z.entries();
+   while(en.hasMoreElements()){ZipEntry e=en.nextElement();String n=e.getName();long sz=Math.max(0,e.getSize());
+    if(n.matches("classes\\d*\\.dex")){dex+=sz;dexCount++;}
+    else if(n.startsWith("res/")||n.equals("resources.arsc"))res+=sz;
+    else if(n.startsWith("assets/"))assets+=sz;
+    else if(n.startsWith("lib/")&&n.endsWith(".so")){nativeSize+=sz;libs.add(n);
+     if(n.contains("arm64")||n.contains("x86_64")){
+      try(InputStream in=z.getInputStream(e)){byte[] head=readN(in,65536);
+       long a=elfLoadAlign(head);
+       if(a>0)alignNote="16 KB page alignment: "+(a>=16384?"OK":"NOT aligned")+" (min LOAD align "+a+", "+new File(n).getName()+")";
+      }catch(Exception ex){}}}
+    else other+=sz;
+    if(n.startsWith("META-INF/")&&(n.endsWith(".RSA")||n.endsWith(".DSA")||n.endsWith(".EC")))v1=true;}}
+  catch(Exception e){return "Inspector: cannot read archive entries ("+e.getMessage()+")\n";}
+  boolean sigBlock=false;
+  try(RandomAccessFile raf=new RandomAccessFile(apk,"r");){
+   long len=raf.length();int tail=(int)Math.min(len,70000);byte[] b=new byte[tail];
+   raf.seek(len-tail);raf.readFully(b);
+   sigBlock=new String(b,"ISO-8859-1").contains("APK Sig Block 42");}catch(Exception e){}
+  s.append("Size breakdown: DEX ").append(fmtSize(dex)).append(" (").append(dexCount).append(" files), resources ")
+   .append(fmtSize(res)).append(", assets ").append(fmtSize(assets)).append(", native ")
+   .append(fmtSize(nativeSize)).append(", other ").append(fmtSize(other)).append("\n");
+  s.append("Signing: ").append(v1?"v1 (JAR) ":"").append(sigBlock?"v2/v3/v4 signing block present":"no signing block found")
+   .append(v1||sigBlock?"":" — unsigned or unrecognized").append("\n");
+  s.append(alignNote).append("\n");
+  if(!libs.isEmpty())s.append("Native libraries (").append(libs.size()).append("): ")
+   .append(String.join(", ",libs)).append("\n");
+  return s.toString();}
+ byte[] readN(InputStream in,int max)throws Exception{ByteArrayOutputStream o=new ByteArrayOutputStream();
+  byte[] b=new byte[8192];int n;while(o.size()<max&&(n=in.read(b,0,Math.min(b.length,max-o.size())))>0)o.write(b,0,n);
+  return o.toByteArray();}
+ long elfLoadAlign(byte[] h){try{
+   if(h.length<64||h[0]!=0x7f||h[1]!='E'||h[2]!='L'||h[3]!='F'||h[4]!=2)return -1; // ELF64 only
+   java.nio.ByteBuffer bb=java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+   long phoff=bb.getLong(32);int phentsize=bb.getShort(54)&0xffff;int phnum=bb.getShort(56)&0xffff;
+   long min=Long.MAX_VALUE;
+   for(int i=0;i<phnum;i++){int off=(int)(phoff+(long)i*phentsize);
+    if(off+56>h.length)break;
+    if(bb.getInt(off)==1){long align=bb.getLong(off+48);if(align>0)min=Math.min(min,align);}}
+   return min==Long.MAX_VALUE?-1:min;}catch(Exception e){return -1;}}
+ String manifestStrings(Job j){if(!j.manifestStrings.isEmpty())return j.manifestStrings;
+  Part base=basePart(j);if(base==null)return "(no base APK)";
+  try(ZipFile z=new ZipFile(base.file)){ZipEntry e=z.getEntry("AndroidManifest.xml");
+   if(e==null)return "(no AndroidManifest.xml)";
+   byte[] data=readN(z.getInputStream(e),2*1024*1024);
+   Set<String> found=new TreeSet<>();
+   // UTF-16LE printable runs (binary AXML string pool is usually UTF-16 or UTF-8)
+   StringBuilder cur=new StringBuilder();
+   for(int i=0;i+1<data.length;i+=2){char ch=(char)(data[i]&0xff);
+    if(data[i+1]==0&&ch>=32&&ch<127)cur.append(ch);
+    else{if(cur.length()>=4)found.add(cur.toString());cur.setLength(0);}}
+   if(cur.length()>=4)found.add(cur.toString());
+   cur.setLength(0);
+   for(byte bb:data){char ch=(char)(bb&0xff);
+    if(ch>=32&&ch<127)cur.append(ch);
+    else{if(cur.length()>=6)found.add(cur.toString());cur.setLength(0);}}
+   if(cur.length()>=6)found.add(cur.toString());
+   StringBuilder out=new StringBuilder("Manifest strings ("+found.size()
+    +", extracted from binary AXML pool — not a full XML decode):\n");
+   for(String s:found)out.append(s).append("\n");
+   j.manifestStrings=out.toString();return j.manifestStrings;
+  }catch(Exception e){return "Manifest read failed: "+e.getMessage();}}
+ void scan(Job j){int r=0;List<String> notes=new ArrayList<>();
+  for(String perm:j.perms){String u=perm.toUpperCase(Locale.ROOT);
+   if(u.contains("SMS")||u.contains("CALL_LOG")){r+=25;if(!notes.contains("sensitive messages/calls"))notes.add("sensitive messages/calls");}
+   else if(u.contains("ACCESSIBILITY")){r+=30;notes.add("accessibility service");}
+   else if(u.contains("SYSTEM_ALERT_WINDOW")){r+=15;notes.add("overlay");}
+   else if(u.contains("REQUEST_INSTALL_PACKAGES")){r+=15;notes.add("can install apps");}
+   else if(u.contains("QUERY_ALL_PACKAGES")){r+=8;notes.add("sees all apps");}
+   else if(u.contains("RECORD_AUDIO")||u.contains("CAMERA")||u.contains("LOCATION")
+        ||u.contains("READ_CONTACTS")||u.contains("BODY_SENSORS"))r+=6;}
+  if(j.debuggable){r+=20;notes.add("debuggable build");}
+  if(j.testOnly){r+=10;notes.add("test-only build");}
+  if(j.sigMatch==0){r+=35;notes.add("signature mismatch vs installed");}
+  if(j.downgrade){r+=10;notes.add("downgrade");}
+  if(j.targetSdk>0&&j.targetSdk<26){r+=15;notes.add("very old target SDK");}
+  if(j.signerSha.isEmpty()){r+=10;notes.add("signer not readable");}
+  j.risk=Math.min(100,r);
+  j.riskNotes=notes.isEmpty()?"no high-risk signals (offline heuristic, not antivirus)"
+   :String.join(", ",notes)+" (offline heuristic)";}
+ String detailsText(Job j){StringBuilder s=new StringBuilder();
+  s.append(j.label).append(" ").append(j.version).append(" (").append(j.versionCode).append(")\n");
+  s.append("Package: ").append(j.pkg).append("\nFile: ").append(j.name)
+   .append("\nSize: ").append(fmtSize(j.totalSize)).append(" • parts: ").append(j.parts.size())
+   .append("\nmin SDK ").append(j.minSdk).append(" • target SDK ").append(j.targetSdk)
+   .append("\nDebuggable: ").append(j.debuggable).append(" • test-only: ").append(j.testOnly).append("\n");
+  s.append(j.installedCode>=0?("Installed: "+j.installedVersion+" ("+j.installedCode+")"
+    +(j.downgrade?" — DOWNGRADE":" — update/reinstall")+"\n"):"Not installed\n");
+  s.append("Signature compared with installed copy: ").append(j.sigMatch==1?"match":j.sigMatch==0?"MISMATCH":"not applicable").append("\n");
+  s.append("Signer SHA-256: ").append(j.signerSha.isEmpty()?"unreadable":j.signerSha).append("\n");
+  s.append("Package SHA-256: ").append(j.sha).append("\n");
+  s.append("Risk ").append(j.risk).append("/100 — ").append(j.riskNotes).append("\n");
+  s.append(j.inspect);
+  s.append("Parts:\n");for(Part part:j.parts)
+   s.append(part.selected?"[x] ":"[ ] ").append(part.obb?"OBB ":"APK ").append(part.name)
+    .append(" (").append(fmtSize(part.size)).append(")\n");
+  s.append("Permissions (").append(j.perms.length).append("):\n");
+  for(String perm:j.perms)s.append("• ").append(perm).append("\n");
+  return s.toString();}
+ void showDetails(Job j){Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+  LinearLayout sheet=new LinearLayout(this);sheet.setOrientation(LinearLayout.VERTICAL);
+  GradientDrawable bg=grad(CARD,CARD2,28);bg.setStroke(Math.max(1,dp(1)),LINE);sheet.setBackground(bg);
+  sheet.setPadding(dp(18),dp(16),dp(18),dp(12));sheet.addView(eyebrow("✦ DETAILS • "+VER));
+  sheet.addView(tv(j.label,20,TEXT,true));
+  ScrollView sv=new ScrollView(this);TextView body=tv(detailsText(j),12,MUT,false);
+  body.setTextIsSelectable(true);sv.addView(body);
+  sheet.addView(sv,new LinearLayout.LayoutParams(-1,(int)(getResources().getDisplayMetrics().heightPixels*0.55)));
+  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+  Button man=smallBtn("Manifest strings",false);
+  man.setOnClickListener(v->body.setText(manifestStrings(j)));row.addView(man);
+  Button cp=smallBtn("Copy SHA-256",false);cp.setOnClickListener(v->copyText("SHA-256",j.sha));row.addView(cp);
+  Button close=smallBtn("Close",true);close.setOnClickListener(v->d.dismiss());row.addView(close);
+  sheet.addView(row);d.setContentView(sheet);
+  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+   WindowManager.LayoutParams lp=w.getAttributes();
+   lp.width=(int)(getResources().getDisplayMetrics().widthPixels*0.94);lp.gravity=Gravity.CENTER;w.setAttributes(lp);}
+  d.show();}
+
+ // ---------- Install engines ----------
+ String validate(Job j,List<Part> sel){
+  if(sel.isEmpty())return "Select at least one APK part.";
+  Part base=basePart(j);
+  if(base!=null&&!sel.contains(base))
+   return "The base APK ("+base.name+") is required — it can't be left out.";
+  for(Part part:sel){
+   if(part.file==null||part.file.length()<=0)
+    return "Part is missing or empty: "+part.name+" — pick the file again.";
+   if(!part.pkg.isEmpty()&&!j.pkg.equals("?")&&!part.pkg.equals(j.pkg))
+    return "Mixed packages in one install: "+part.name+" is "+part.pkg
+     +" but the base is "+j.pkg+". Nothing was installed or modified.";
+   if(base!=null&&part!=base&&part.versionCode>0&&base.versionCode>0
+      &&part.versionCode!=base.versionCode)
+    return "Split version mismatch: "+part.name+" is version code "+part.versionCode
+     +" but the base is "+base.versionCode+". Use splits from the same bundle.";
+   if(base!=null&&part!=base&&!part.signer.isEmpty()&&!base.signer.isEmpty()
+      &&!part.signer.equals(base.signer))
+    return "Split signature mismatch: "+part.name+" is signed with a different key "
+     +"than the base. Patched splits must all come from the same patched bundle. "
+     +"Sleek never re-signs or modifies your files.";}
+  String bl=p.getString("blacklist","");
+  for(String b:bl.split(","))if(b.trim().equals(j.pkg))return "Blocked: "+j.pkg+" is on your blacklist.";
+  if(p.getBoolean("scan",true)&&p.getBoolean("block_high_risk",false)&&j.risk>=70)
+   return "Blocked: risk "+j.risk+"/100 (block high-risk is on in Settings → Safety).";
+  if(p.getBoolean("block_unknown_sig",false)&&j.signerSha.isEmpty())
+   return "Blocked: signer unknown/unreadable (gate on in Settings → Safety).";
+  if(p.getBoolean("block_sig_mismatch",false)&&j.sigMatch==0)
+   return "Blocked: signature mismatch (gate on in Settings → Safety). Uninstall the old copy first if you trust this file.";
+  return null;}
+ List<Part> selectedApks(Job j){List<Part> sel=new ArrayList<>();
+  for(Part part:j.parts)if(part.selected&&!part.obb)sel.add(part);return sel;}
+ String installErrorHelp(String msg){
+  String m=msg==null?"":msg;
+  if(m.contains("UPDATE_INCOMPATIBLE")||m.toLowerCase(Locale.ROOT).contains("signatures do not match")
+     ||m.contains("INSTALL_FAILED_SHARED_USER_INCOMPATIBLE"))
+   return "Different signature than the installed copy — Android refuses to update over it. "
+    +"This is normal for Morphe/patched apps over the Play original. Uninstall the old copy "
+    +"first (its app data is deleted), then install this file. Sleek never re-signs your APK. ["+m+"]";
+  if(m.contains("MISSING_SPLIT")||m.contains("MISSING_REQUIRED_SPLIT"))
+   return "A required split is missing. Re-open the bundle and keep All splits selected, "
+    +"or use Smart. ["+m+"]";
+  if(m.contains("VERSION_DOWNGRADE"))
+   return "This is older than the installed copy. Uninstall the newer copy first, or use "
+    +"Root mode with Allow downgrade. ["+m+"]";
+  if(m.contains("NO_MATCHING_ABIS"))
+   return "No split matches this phone's processor ("+(Build.SUPPORTED_ABIS.length>0?Build.SUPPORTED_ABIS[0]:"?")
+    +"). Get the bundle build for this phone. ["+m+"]";
+  if(m.contains("INSUFFICIENT_STORAGE"))
+   return "Not enough free storage for this install. ["+m+"]";
+  if(m.contains("OLDER_SDK")||m.contains("NEWER_SDK"))
+   return "This app needs a different Android version than this phone has. ["+m+"]";
+  if(m.contains("INVALID_APK")||m.contains("PARSE_FAILED")||m.contains("INSTALL_PARSE_FAILED"))
+   return "Android couldn't parse this file — it may be corrupt or not a real APK/bundle. "
+    +"Re-download it; Sleek did not modify it. ["+m+"]";
+  if(m.contains("USER_RESTRICTED")||m.contains("INSTALL_BLOCKED")||m.contains("VERIFICATION"))
+   return "Android blocked this install (verification/restriction). Check Play Protect / "
+    +"install-unknown-apps settings, then retry. ["+m+"]";
+  return m.isEmpty()?"Install failed — see History.":m;}
+ boolean fatalInstallError(String out){
+  String m=out==null?"":out;
+  return m.contains("UPDATE_INCOMPATIBLE")||m.contains("VERSION_DOWNGRADE")
+   ||m.contains("MISSING_SPLIT")||m.contains("NO_MATCHING_ABIS")
+   ||m.contains("INSUFFICIENT_STORAGE")||m.contains("OLDER_SDK")||m.contains("NEWER_SDK")
+   ||m.contains("INVALID_APK")||m.contains("PARSE_FAILED");}
+ // Returns true if a guidance dialog was shown instead of a doomed install.
+ boolean preflightGuidance(Job j){
+  refreshInstalled(j);
+  if(j.sigMatch==0){
+   new AlertDialog.Builder(this).setTitle("Different signature — uninstall old copy first")
+    .setMessage(j.label+" is signed with a different key than the installed copy "
+     +j.installedVersion+". Android will not update over it — this is normal for "
+     +"Morphe/patched apps installed over the Play original.\n\n"
+     +"Fix: uninstall the old copy first (its app data is deleted), then tap Install "
+     +"again. Sleek never modifies, strips, or re-signs your APK, and your splits are "
+     +"installed exactly as they are.")
+    .setPositiveButton("Uninstall old copy",(d,w)->{
+     try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+j.pkg)));}
+     catch(Exception e){setStatus(e.getMessage());}})
+    .setNegativeButton("Cancel",null).show();
+   setStatus("Signature mismatch for "+j.pkg+" — uninstall old copy first, then install.");
+   return true;}
+  boolean rootDowngrade=p.getString("mode","Session (system)").startsWith("Root")
+   &&p.getBoolean("downgrade",false);
+  if(j.downgrade&&!rootDowngrade){
+   new AlertDialog.Builder(this).setTitle("Older version than installed")
+    .setMessage("Installed: "+j.installedVersion+"\nThis file: "+j.version
+     +"\n\nAndroid blocks downgrades in Session installs. Uninstall the newer copy "
+     +"first (app data is deleted), or switch Authorizer to Root and enable Allow downgrade.")
+    .setPositiveButton("Uninstall newer copy",(d,w)->{
+     try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+j.pkg)));}
+     catch(Exception e){setStatus(e.getMessage());}})
+    .setNegativeButton("Cancel",null).show();
+   return true;}
+  return false;}
+ void sheetTerminal(boolean ok,String msg){
+  sheetInstalling=false;biometricOk=false;
+  if(sheetState!=null&&msg!=null)sheetState.setText(msg);
+  if(sheetProg!=null)sheetProg.setVisibility(View.GONE);
+  if(sheetInstallBtn!=null){sheetInstallBtn.setEnabled(true);
+   sheetInstallBtn.setText(ok?(activeSheetJob!=null?verb(activeSheetJob)+" again":"Install again"):"Retry");}
+  if(sheetQueueBtn!=null)sheetQueueBtn.setEnabled(true);
+  if(sheetCancelBtn!=null)sheetCancelBtn.setText("Close");
+  if(sheetDoneBtn!=null)sheetDoneBtn.setVisibility(View.VISIBLE);
+  if(ok&&sheetOpenBtn!=null)sheetOpenBtn.setVisibility(View.VISIBLE);}
+ void requestInstall(Job j,boolean auto){
+  refreshInstalled(j);
+  String err=validate(j,selectedApks(j));
+  if(err!=null){setStatus(err);
+   new AlertDialog.Builder(this).setTitle("Can't install yet").setMessage(err)
+    .setPositiveButton("OK",null).show();return;}
+  if(!auto&&p.getBoolean("confirm_install",true))showInstallPopup(j);
+  else{if(preflightGuidance(j))return;
+   doInstall(j,selectedApks(j),null,null,null);}}
+ void doInstall(Job j,List<Part> sel,TextView state,ProgressBar prog,Button openBtn){
+  String mode0=p.getString("mode","Session (system)");
+  if(!mode0.startsWith("Root")&&!getPackageManager().canRequestPackageInstalls()){
+   String msg="Allow Sleek Installer to install unknown apps first — opening that setting now. Then tap Install again.";
+   setStatus(msg);sheetTerminal(false,msg);
+   try{startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}catch(Exception e){}
+   return;}
+  String ik=jobKey(j);synchronized(installingKeys){
+   if(!installingKeys.add(ik)){sheetTerminal(false,
+     "Already installing "+j.label+" — wait for that result, then retry.");return;}}
+  phase("preparing "+j.label+"…");
+  String mode=p.getString("mode","Session (system)");
+  if(mode.startsWith("Shizuku")){
+   setStatus("Shizuku API isn't bundled in "+VER+" — honest gate, falling back to system session (Android will ask to confirm).");
+   if(state!=null)state.setText("Shizuku gated (API not bundled) — using system session…");
+   sessionInstallAsync(j,sel,state,prog,openBtn);}
+  else if(mode.startsWith("Root"))
+   new Thread(()->{String out=rootInstallSync(j,sel);
+    boolean ok=out.toLowerCase(Locale.ROOT).contains("success")
+      &&!out.toLowerCase(Locale.ROOT).contains("failure");
+    if(ok||!p.getBoolean("smart_auth",true))synchronized(installingKeys){installingKeys.remove(ik);}
+    if(ok){runOnUiThread(()->{setStatus("Root install "+j.label+": "+out.trim());
+      sheetTerminal(true,"✓ "+verbDone(j)+" "+j.label+" "+j.version);
+      notifyResult(verbDone(j)+" "+j.label,j.pkg+" "+j.version);refreshInstalled(j);});}
+    else if(fatalInstallError(out)||!p.getBoolean("smart_auth",true)){
+     // Same failure would repeat in Session — explain once, clearly.
+     String help=installErrorHelp(out.trim());
+     runOnUiThread(()->{setStatus("Install failed: "+help);
+      sheetTerminal(false,"✗ "+help);});}
+    else{ // Smart authorization: Root failed — fall back to system session
+     runOnUiThread(()->{setStatus("Root failed ("+out.trim()+") — falling back to system session for "+j.label);
+      if(state!=null)state.setText("Root failed: "+out.trim()+"\nFalling back to system session — confirm in Android's dialog…");});
+     sessionInstallAsync(j,sel,state,prog,openBtn);}}).start();
+  else sessionInstallAsync(j,sel,state,prog,openBtn);}
+ void sessionInstallAsync(Job j,List<Part> sel,TextView state,ProgressBar prog,Button openBtn){
+  if(sysInstallerDisabled()){
+   String msg="System installer is stopped, so Session confirmation can't show. Switch Authorizer to Root, or Restore system in Settings \u2192 Authorizer \u2192 Default installer.";
+   setStatus(msg);sheetTerminal(false,msg);
+   synchronized(installingKeys){installingKeys.remove(jobKey(j));}return;}
+  new Thread(()->{long start=System.currentTimeMillis()-1000;try{sessionCommit(j,sel,state,prog);
+    runOnUiThread(()->{setStatus("Session committed for "+j.label+" — confirm in the system dialog if shown.");
+     if(state!=null)state.setText("Waiting for system confirmation… (result also lands in History)");});
+    // Stall watchdog (start captured pre-commit so a fast receiver result isn't missed).
+    while(System.currentTimeMillis()-start<90000){
+     String rp=p.getString("last_session_pkg","");
+     if(p.getLong("last_session_time",0)>start&&(j.pkg.equals(rp)||rp.isEmpty())){
+      boolean ok=p.getBoolean("last_session_ok",false);
+      String rmsg=p.getString("last_session_msg","");
+      synchronized(installingKeys){installingKeys.remove(jobKey(j));}
+      phase(ok?verbDone(j).toLowerCase(Locale.ROOT)+" ✓":"failed ✗");notifyResult(ok?verbDone(j)+" "+j.label:"Install failed: "+j.label,ok?j.pkg+" "+j.version:installErrorHelp(rmsg));
+      String doneMsg=ok?"✓ "+verbDone(j)+" "+j.label+" "+j.version:null;
+      runOnUiThread(()->{refreshInstalled(j);
+       sheetTerminal(ok,ok?doneMsg:"✗ "+installErrorHelp(rmsg));
+       setStatus(ok?doneMsg.substring(2):"Install failed: "+installErrorHelp(rmsg));});
+      if(ok)handleObb(j,false);
+      return;}
+     Thread.sleep(1000);}
+    synchronized(installingKeys){installingKeys.remove(jobKey(j));}
+    runOnUiThread(()->sheetTerminal(false,
+     "Still waiting on Android after 90s — check the system dialog / History. Retry is unlocked."));
+   }catch(Exception e){synchronized(installingKeys){installingKeys.remove(jobKey(j));}
+    phase("failed ✗ "+e.getMessage());
+    runOnUiThread(()->{setStatus("session install failed: "+e.getMessage());
+     sheetTerminal(false,"✗ "+installErrorHelp(e.getMessage()));});}}).start();}
+ void sessionCommit(Job j,List<Part> sel,TextView state,ProgressBar prog)throws Exception{
+  PackageInstaller pi=getPackageManager().getPackageInstaller();
+  PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+  String loc=p.getString("location","Auto");
+  if(loc.equals("Internal"))params.setInstallLocation(PackageInfo.INSTALL_LOCATION_INTERNAL_ONLY);
+  else if(loc.equals("External"))params.setInstallLocation(PackageInfo.INSTALL_LOCATION_PREFER_EXTERNAL);
+  if(!j.pkg.equals("?"))params.setAppPackageName(j.pkg);
+  long total=0;for(Part part:sel){part.size=part.file.length();
+   if(part.size<=0)throw new Exception("empty/missing part: "+part.name);total+=part.size;}
+  params.setSize(total);phase("session · "+sel.size()+" parts · "+fmtSize(total));
+  // Universal pattern: progress/result in OUR sheet, never hand off to the
+  // stock installer popup. Ask Android for no user action; it only honours
+  // that for eligible updates/owners, otherwise its confirmation is the OS's.
+  if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(
+   PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+  if(Build.VERSION.SDK_INT>=33)try{String src=p.getString("package_source","Local file");
+   int sc=src.equals("Store")?PackageInstaller.PACKAGE_SOURCE_STORE
+     :src.equals("Downloaded file")?PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE
+     :src.equals("Other")?PackageInstaller.PACKAGE_SOURCE_OTHER
+     :src.equals("Unspecified")?PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED
+     :PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE;
+   params.setPackageSource(sc);}catch(Exception e){}
+  try{String reason=p.getString("install_reason","Unspecified");
+   int rc=reason.equals("User")?4:reason.equals("Policy")?5:reason.equals("Device restore")?2:reason.equals("Device setup")?3:0;
+   if(rc>0)params.getClass().getMethod("setInstallReason",int.class).invoke(params,rc);}catch(Exception e){}
+  if(p.getBoolean("update_ownership",false))try{
+   params.getClass().getMethod("setRequestUpdateOwnership",boolean.class).invoke(params,true);}catch(Exception e){}
+  int sid=pi.createSession(params);PackageInstaller.Session s=pi.openSession(sid);
+  byte[] buf=new byte[65536];long done=0;boolean committed=false;
+  try{Set<String> usedNames=new HashSet<>();
+   for(int pi2=0;pi2<sel.size();pi2++){Part part=sel.get(pi2);
+    String wname=writeName(part,usedNames);long wrote=0;
+    phase("writing part "+(pi2+1)+"/"+sel.size()+" · "+part.name+" · "+fmtSize(part.size));
+    try(OutputStream out=s.openWrite(wname,0,part.size);InputStream in=new FileInputStream(part.file)){
+     int n;while((n=in.read(buf))>0){out.write(buf,0,n);done+=n;wrote+=n;
+      if(prog!=null&&total>0){final int pct=(int)(done*100/total);final String pn=part.name;
+       runOnUiThread(()->{prog.setIndeterminate(false);prog.setMax(100);prog.setProgress(pct);
+        if(state!=null)state.setText("writing "+pn+"… "+pct+"%");});}}
+     out.flush();s.fsync(out);}
+    if(wrote!=part.size)throw new Exception("short write "+part.name+": "+wrote+"/"+part.size+" bytes (session "+sid+")");}
+   if(p.getBoolean("delete_after",false)&&j.uri!=null)
+    p.edit().putString("pending_delete_uri",j.uri.toString()).putString("pending_delete_pkg",j.pkg).apply();
+   p.edit().putString("pending_session_pkg",j.pkg).putInt("pending_session_id",sid).apply();
+   Intent intent=new Intent(this,InstallReceiver.class);
+   PendingIntent pend=PendingIntent.getBroadcast(this,sid,intent,
+    PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=31?PendingIntent.FLAG_MUTABLE:0));
+   phase("committing session "+sid+"…");
+   s.commit(pend.getIntentSender());committed=true;
+   phase("verifying with android…");
+  }catch(Exception e){try{s.abandon();}catch(Exception ignored){}
+   throw new Exception("session "+sid+": "+e.getMessage());
+  }finally{s.close();}}
+ String writeName(Part part,Set<String> used){
+  String n=new File(part.name==null?"part.apk":part.name).getName()
+   .replaceAll("[^A-Za-z0-9._-]","_");
+  if(!n.toLowerCase(Locale.ROOT).endsWith(".apk"))n+=".apk";
+  String base=n;int k=1;while(!used.add(n.toLowerCase(Locale.ROOT)))
+   n=base.replaceAll("(?i)\\.apk$","")+"_"+(k++)+".apk";
+  return n;}
+ String shellQuote(String s){return "'"+s.replace("'","'\\''")+"'";}
+ String rootFlags(){
+  StringBuilder f=new StringBuilder();
+  if(p.getBoolean("replace",true))f.append(" -r");
+  if(p.getBoolean("downgrade",false))f.append(" -d");
+  if(p.getBoolean("allow_test",false))f.append(" -t");
+  if(p.getBoolean("grant_perms",false))f.append(" -g");
+  if(p.getBoolean("bypass_low_target",false)&&Build.VERSION.SDK_INT>=34)f.append(" --bypass-low-target-sdk-block");
+  if(!p.getBoolean("verification",true))f.append(" --skip-verification");
+  String loc=p.getString("location","Auto");
+  if(loc.equals("Internal"))f.append(" --install-location 1");
+  else if(loc.equals("External"))f.append(" --install-location 2");
+  if(p.getBoolean("all_users",false))f.append(" --user all");
+  else{String tu=p.getString("target_user","").trim();
+   if(tu.matches("[0-9]+"))f.append(" --user ").append(tu);}
+  if(p.getBoolean("dont_kill",false))f.append(" --dont-kill");
+  if(p.getBoolean("instant_app",false))f.append(" --instant");
+  if(p.getBoolean("force_queryable",false))f.append(" --force-queryable");
+  if(p.getBoolean("update_ownership",false))f.append(" --request-update-ownership");
+  String reason=p.getString("install_reason","Unspecified");
+  int rc=reason.equals("User")?4:reason.equals("Policy")?5:reason.equals("Device restore")?2:reason.equals("Device setup")?3:0;
+  if(rc>0)f.append(" --install-reason ").append(rc);
+  String installer=p.getString("installer_pkg","").trim();
+  if(installer.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))f.append(" -i ").append(installer);
+  return f.toString();}
+ // NOTE: `pm install-multiple` does NOT exist on-device (adb client only) —
+ // it fails with "Unknown command: install-multiple". Single APK uses
+ // `pm install`; splits use an install session:
+ //   pm install-create <flags> -S <total>   -> Success: created install session [N]
+ //   pm install-write -S <size> N <name> <path>   (per split)
+ //   pm install-commit N                    (pm install-abandon N on failure)
+ // Files are staged to /data/local/tmp first: pm (shell/system) often cannot
+ // read this app's private cache under SELinux.
+ String rootInstallSync(Job j,List<Part> sel){
+  // Split injection, hardened:
+  //  - actual file lengths (never stale part.size) for -S total + per-part -S
+  //  - original split names preserved (sanitized, unique) as install-write name
+  //  - staged to /data/local/tmp, dir 755/files 644, staged size verified
+  //    in-shell before create; any mismatch aborts with the exact part
+  //  - every install-write checked; failure abandons session + reports
+  //    part name/size/session/pm output. Commit failure also abandons.
+  String stage="/data/local/tmp/sleek-"+System.currentTimeMillis();
+  try{
+   for(Part part:sel){part.size=part.file.length();
+    if(part.size<=0)return "Failure [empty/missing part "+part.name+"]";}
+   long total=0;for(Part part:sel)total+=part.size;
+   phase("root · staging "+sel.size()+" parts · "+fmtSize(total));
+   Set<String> used=new HashSet<>();List<String> names=new ArrayList<>(),staged=new ArrayList<>();
+   StringBuilder cmd=new StringBuilder();
+   cmd.append("mkdir -p ").append(shellQuote(stage))
+      .append(" && chmod 755 ").append(shellQuote(stage)).append(" || exit 1; ");
+   for(int i=0;i<sel.size();i++){Part part=sel.get(i);
+    String name=writeName(part,used);names.add(name);
+    String dest=stage+"/"+name;staged.add(dest);
+    cmd.append("cp ").append(shellQuote(part.file.getAbsolutePath())).append(" ")
+       .append(shellQuote(dest))
+       .append(" && chmod 644 ").append(shellQuote(dest))
+       .append(" || { echo ").append(shellQuote("Failure [stage cp "+part.name+"]"))
+       .append("; rm -rf ").append(shellQuote(stage)).append("; exit 1; }; ")
+       .append("SZ=$(stat -c %s ").append(shellQuote(dest)).append(" 2>/dev/null); ")
+       .append("if [ \"$SZ\" != \"").append(part.size).append("\" ]; then echo ")
+       .append(shellQuote("Failure [staged size mismatch "+part.name+" expected "+part.size+" got "))
+       .append("\"$SZ\"']'; rm -rf ").append(shellQuote(stage)).append("; exit 1; fi; ");}
+   String flags=rootFlags();
+   if(sel.size()==1){
+    phase("root · pm install "+names.get(0));
+    cmd.append("OUT=$(pm install").append(flags).append(" ")
+       .append(shellQuote(staged.get(0))).append(" 2>&1); RC=$?; echo \"$OUT\"; ");
+   }else{
+    phase("root · creating session · "+fmtSize(total));
+    cmd.append("OUT=$(pm install-create").append(flags).append(" -S ").append(total)
+       .append(" 2>&1); echo \"$OUT\"; ");
+    cmd.append("SID=$(echo \"$OUT\" | sed -n 's/.*\\[\\([0-9][0-9]*\\)\\].*/\\1/p'); ");
+    cmd.append("if [ -z \"$SID\" ]; then echo 'Failure [install-create gave no session]'; rm -rf ")
+       .append(shellQuote(stage)).append("; exit 1; fi; echo \"session $SID\"; ");
+    for(int i=0;i<sel.size();i++){Part part=sel.get(i);
+     cmd.append("echo ").append(shellQuote("writing part "+(i+1)+"/"+sel.size()+" "+names.get(i)+" "+part.size+" bytes"))
+        .append("; WOUT=$(pm install-write -S ").append(part.size)
+        .append(" \"$SID\" ").append(shellQuote(names.get(i))).append(" ")
+        .append(shellQuote(staged.get(i))).append(" 2>&1); WRC=$?; echo \"$WOUT\"; ")
+        .append("if [ $WRC -ne 0 ]; then pm install-abandon \"$SID\" >/dev/null 2>&1; echo ")
+        .append(shellQuote("Failure [install-write "+names.get(i)+" ("+part.size+" bytes) session "))
+        .append("\"$SID\"']'; rm -rf ").append(shellQuote(stage)).append("; exit 1; fi; ");}
+    cmd.append("echo 'committing session'; OUT=$(pm install-commit \"$SID\" 2>&1); RC=$?; echo \"$OUT\"; ")
+       .append("if [ $RC -ne 0 ]; then pm install-abandon \"$SID\" >/dev/null 2>&1; fi; ");
+   }
+   cmd.append("rm -rf ").append(shellQuote(stage)).append("; exit ${RC:-0}");
+   String out=runSu(cmd.toString());
+   boolean ok=out.toLowerCase(Locale.ROOT).contains("success")
+     &&!out.toLowerCase(Locale.ROOT).contains("failure");
+   phase(ok?"installed ✓":"root failed ✗");
+   recordHistory("Root: "+j.label+" "+j.version+" — "+(ok?"installed":"FAILED: "+out.trim()));
+   if(ok){handleObb(j,true);deleteSourceIfEnabled(j);
+    if(p.getBoolean("dexopt",false)&&!j.pkg.equals("?")){
+     phase("dexopt "+j.pkg+"…");
+     String dx=runSu("cmd package compile -m speed -f "+shellQuote(j.pkg));
+     recordHistory("DexOpt "+j.pkg+": "+dx.trim());}}
+   return out;
+  }catch(Exception e){phase("root failed ✗ "+e.getMessage());
+   recordHistory("Root: "+j.label+" — FAILED: "+e.getMessage());return "Error: "+e.getMessage();}}
+ String runSu(String cmd)throws Exception{
+  ProcessBuilder pb=new ProcessBuilder("su","-c",cmd);pb.redirectErrorStream(true);
+  java.lang.Process pr=pb.start();
+  final byte[][] holder=new byte[1][];
+  Thread reader=new Thread(()->{try{holder[0]=readAll(pr.getInputStream());}
+   catch(Exception e){holder[0]=new byte[0];}});
+  reader.start();
+  if(!pr.waitFor(180,java.util.concurrent.TimeUnit.SECONDS)){
+   try{pr.destroyForcibly();}catch(Exception ignored){}
+   throw new Exception("root command timed out after 180s — a Magisk/KernelSU "
+    +"grant prompt may be waiting, or root is unavailable");}
+  reader.join(5000);
+  return holder[0]==null?"":new String(holder[0],"UTF-8");}
+ byte[] readAll(InputStream in)throws Exception{ByteArrayOutputStream o=new ByteArrayOutputStream();
+  byte[] b=new byte[4096];int n;while((n=in.read(b))>0)o.write(b,0,n);return o.toByteArray();}
+ void handleObb(Job j,boolean rootOk){
+  List<Part> obbs=new ArrayList<>();for(Part part:j.parts)if(part.selected&&part.obb)obbs.add(part);
+  if(obbs.isEmpty())return;
+  new Thread(()->{for(Part part:obbs){try{
+    if(rootOk){String dest="/sdcard/Android/obb/"+j.pkg;
+     String out=runSu("mkdir -p "+shellQuote(dest)+" && cp "+shellQuote(part.file.getAbsolutePath())
+      +" "+shellQuote(dest+"/"+part.name));
+     runOnUiThread(()->setStatus("OBB placed via root at "+dest+"/"+part.name+" "+out.trim()));}
+    else{File destDir=new File(getExternalFilesDir(null),"obb/"+j.pkg);destDir.mkdirs();
+     File dest=new File(destDir,part.name);
+     try(InputStream in=new FileInputStream(part.file);OutputStream out=new FileOutputStream(dest)){
+      byte[] b=new byte[65536];int n;while((n=in.read(b))>0)out.write(b,0,n);}
+     runOnUiThread(()->setStatus("OBB staged at "+dest.getAbsolutePath()
+      +" — scoped storage blocks writing Android/obb/"+j.pkg+"/ directly without root; move it there if the game can't find it."));}
+   }catch(Exception e){runOnUiThread(()->setStatus("OBB copy failed: "+e.getMessage()));}}}).start();}
+ void deleteSourceIfEnabled(Job j){if(!p.getBoolean("delete_after",false)||j.uri==null)return;
+  try{boolean ok=DocumentsContract.deleteDocument(getContentResolver(),j.uri);
+   runOnUiThread(()->setStatus("Delete-after-install: "+(ok?"source deleted":"provider refused delete (common for file-manager shares)")));
+  }catch(Exception e){runOnUiThread(()->setStatus("Delete-after-install refused: "+e.getMessage()));}}
+ void notifyResult(String title,String body){if(!p.getBoolean("notifications",true))return;
+  try{NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(
+    new NotificationChannel("installs","Install results",NotificationManager.IMPORTANCE_DEFAULT));
+   Notification.Builder nb=Build.VERSION.SDK_INT>=26
+    ?new Notification.Builder(this,"installs"):new Notification.Builder(this);
+   nb.setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(title)
+    .setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body)).setAutoCancel(true);
+   nm.notify((int)(System.currentTimeMillis()%100000),nb.build());}catch(Exception e){}}
+ void recordHistory(String s){if(!p.getBoolean("history_enabled",true))return;
+  String h=p.getString("history","");
+  String[] lines=(System.currentTimeMillis()+"|"+s+"\n"+h).split("\n");
+  StringBuilder sb=new StringBuilder();
+  for(int i=0;i<Math.min(100,lines.length);i++)if(!lines[i].trim().isEmpty())sb.append(lines[i]).append("\n");
+  p.edit().putString("history",sb.toString()).apply();}
+ void batchInstall(){if(batchRunning)return;batchRunning=true;build();
+  List<Job> jobs=new ArrayList<>(queue);
+  new Thread(()->{int ok=0,fail=0;try{
+   for(Job j:jobs){List<Part> sel=selectedApks(j);String err=validate(j,sel);
+    if(err!=null){fail++;runOnUiThread(()->setStatus("Batch skip "+j.label+": "+err));continue;}
+    refreshInstalled(j);
+    if(j.sigMatch==0){fail++;runOnUiThread(()->setStatus(
+      "Batch skip "+j.label+": different signature — uninstall old copy first."));continue;}
+    runOnUiThread(()->setStatus("Batch: installing "+j.label+"…"));
+    String mode=p.getString("mode","Session (system)");
+    String rootOut=mode.startsWith("Root")?rootInstallSync(j,sel):"";
+    if(mode.startsWith("Root")&&rootOut.toLowerCase(Locale.ROOT).contains("success")
+       &&!rootOut.toLowerCase(Locale.ROOT).contains("failure"))ok++;
+    else if(mode.startsWith("Root")&&!p.getBoolean("smart_auth",true))fail++;
+    else{ // Session, or Root failed -> system-session fallback
+     if(mode.startsWith("Root"))runOnUiThread(()->setStatus("Batch: root failed for "+j.label+" — falling back to system session"));
+     long start=System.currentTimeMillis();
+     try{sessionCommit(j,sel,null,null);
+      boolean done=false;
+      while(System.currentTimeMillis()-start<180000){
+       if(p.getLong("last_session_time",0)>start&&j.pkg.equals(p.getString("last_session_pkg",""))){
+        if(p.getBoolean("last_session_ok",false)){ok++;handleObb(j,false);}else fail++;
+        done=true;break;}
+       Thread.sleep(1000);}
+      if(!done){fail++;runOnUiThread(()->setStatus("Batch: timed out waiting for "+j.label+" — moving on."));}
+     }catch(Exception e){fail++;runOnUiThread(()->setStatus("Batch failed "+j.label+": "+e.getMessage()));}}}
+   final int fok=ok,ffail=fail;
+   runOnUiThread(()->{batchRunning=false;setStatus("Batch done: "+fok+" installed, "+ffail+" failed/skipped.");build();});
+   }catch(Exception e){runOnUiThread(()->{batchRunning=false;setStatus("Batch stopped: "+e.getMessage());build();});}
+   finally{batchRunning=false;}
+  }).start();}
+
+ // ---------- Apps manager / extractor ----------
+ void appsTab(){
+  LinearLayout c=card("Installed apps");
+  c.addView(tv("Inspect, extract (APK/APKS to Downloads), open settings, or uninstall. Extraction is a plain copy of the installed base/splits.",13,MUT,false));
+  EditText search=new EditText(this);search.setBackground(glassBg(20));search.setPadding(dp(16),dp(14),dp(16),dp(14));
+  search.setHint("Filter by name or package");search.setText(appFilter);search.setTextColor(TEXT);search.setHintTextColor(MUT);
+  search.setSingleLine(true);c.addView(search);
+  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+  Button go=smallBtn("Filter",true);go.setOnClickListener(v->{appFilter=search.getText().toString().trim().toLowerCase(Locale.ROOT);build();});row.addView(go);
+  Button sys=smallBtn(showSystemApps?"Hide system":"Show system",false);
+  sys.setOnClickListener(v->{showSystemApps=!showSystemApps;appCache=null;build();});row.addView(sys);
+  c.addView(row);
+  choice(c,"Sort apps","app_sort",new String[]{"Name","Size","Installed date"},"Name");
+  LinearLayout chips=new LinearLayout(this);chips.setOrientation(LinearLayout.HORIZONTAL);
+  String[] chipNames={"All","User","System","Disabled"};
+  for(String cn:chipNames){Button cb=smallBtn(cn,p.getString("app_chip","All").equals(cn));
+   cb.setOnClickListener(v->{p.edit().putString("app_chip",cn).apply();
+    showSystemApps=cn.equals("System")||cn.equals("All");appCache=null;build();});chips.addView(cb);}
+  Button dirB=smallBtn(p.getBoolean("app_sort_desc",false)?"Descending ↓":"Ascending ↑",false);
+  dirB.setOnClickListener(v->{p.edit().putBoolean("app_sort_desc",!p.getBoolean("app_sort_desc",false)).apply();
+   appCache=null;build();});chips.addView(dirB);c.addView(chips);
+  if(appCache==null){c.addView(tv("Loading apps…",13,MUT,false));
+   new Thread(()->{List<ApplicationInfo> all=getPackageManager().getInstalledApplications(0);
+    List<ApplicationInfo> out=new ArrayList<>();
+    for(ApplicationInfo ai:all){
+     boolean isSys=(ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0;
+     if(isSys&&!showSystemApps)continue;out.add(ai);}
+    String sort=p.getString("app_sort","Name");
+    if(sort.equals("Size"))Collections.sort(out,(a,b)->Long.compare(new File(b.sourceDir).length(),new File(a.sourceDir).length()));
+    else if(sort.equals("Installed date"))Collections.sort(out,(a,b)->{
+     long ta=0,tb=0;try{ta=getPackageManager().getPackageInfo(a.packageName,0).firstInstallTime;}catch(Exception e){}
+     try{tb=getPackageManager().getPackageInfo(b.packageName,0).firstInstallTime;}catch(Exception e){}
+     return Long.compare(tb,ta);});
+    else Collections.sort(out,(a,b)->String.valueOf(getPackageManager().getApplicationLabel(a))
+     .compareToIgnoreCase(String.valueOf(getPackageManager().getApplicationLabel(b))));
+    String chip=p.getString("app_chip","All");
+    if(chip.equals("User"))out.removeIf(ai->(ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0);
+    else if(chip.equals("System"))out.removeIf(ai->(ai.flags&ApplicationInfo.FLAG_SYSTEM)==0);
+    else if(chip.equals("Disabled"))out.removeIf(ai->ai.enabled);
+    if(p.getBoolean("app_sort_desc",false))Collections.reverse(out);
+    appCache=out;runOnUiThread(()->{if(tab==2)build();});}).start();return;}
+  int shown=0;
+  for(ApplicationInfo ai:appCache){
+   String label=String.valueOf(getPackageManager().getApplicationLabel(ai));
+   if(!appFilter.isEmpty()&&!label.toLowerCase(Locale.ROOT).contains(appFilter)
+      &&!ai.packageName.toLowerCase(Locale.ROOT).contains(appFilter))continue;
+   if(++shown>60){c.addView(tv("Showing the first 60 matching apps. Use the filter above to narrow the list.",12,MUT,false));break;}
+   LinearLayout ac=card(null);
+   String ver="?";try{ver=getPackageManager().getPackageInfo(ai.packageName,0).versionName;}catch(Exception e){}
+   LinearLayout ah=new LinearLayout(this);ah.setOrientation(LinearLayout.HORIZONTAL);ah.setGravity(Gravity.CENTER_VERTICAL);
+   ImageView aiv=new ImageView(this);try{aiv.setImageDrawable(ai.loadIcon(getPackageManager()));}catch(Exception e){}
+   ah.addView(aiv,new LinearLayout.LayoutParams(dp(42),dp(42)));
+   LinearLayout at=new LinearLayout(this);at.setOrientation(LinearLayout.VERTICAL);at.setPadding(dp(10),0,0,0);
+   at.addView(tv(label+"  "+ver,15,TEXT,true));
+   at.addView(tv(ai.packageName+" • SDK "+ai.targetSdkVersion+" • "+fmtSize(new File(ai.sourceDir).length())
+    +((ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0?" • system":""),12,MUT,false));
+   ah.addView(at,new LinearLayout.LayoutParams(0,-2,1));ac.addView(ah);
+   ac.setOnLongClickListener(v->{haptic(v);showAppSheet(ai,label);return true;});
+   ac.setOnClickListener(v->showAppSheet(ai,label));
+   LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);
+   Button det=smallBtn("Details",false);det.setOnClickListener(v->showInstalledDetails(ai));r.addView(det);
+   Button ext=smallBtn("Extract",false);ext.setOnClickListener(v->extractApp(ai));r.addView(ext);
+   Button info=smallBtn("App info",false);
+   info.setOnClickListener(v->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+ai.packageName)));}catch(Exception e){setStatus(e.getMessage());}});r.addView(info);
+   Button un=smallBtn("Uninstall",false);
+   un.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+ai.packageName)));}catch(Exception e){setStatus(e.getMessage());}});r.addView(un);
+   ac.addView(r);}
+  if(shown==0)c.addView(tv("No apps match.",13,MUT,false));
+ }
+ void showInstalledDetails(ApplicationInfo ai){
+  try{PackageInfo pi=getPackageManager().getPackageInfo(ai.packageName,pmFlags());
+   Job j=new Job();j.label=String.valueOf(getPackageManager().getApplicationLabel(ai));
+   j.pkg=ai.packageName;j.version=pi.versionName==null?"?":pi.versionName;
+   j.versionCode=Build.VERSION.SDK_INT>=28?pi.getLongVersionCode():pi.versionCode;
+   j.targetSdk=ai.targetSdkVersion;j.minSdk=ai.minSdkVersion;
+   j.debuggable=(ai.flags&ApplicationInfo.FLAG_DEBUGGABLE)!=0;
+   j.testOnly=(ai.flags&ApplicationInfo.FLAG_TEST_ONLY)!=0;
+   if(pi.requestedPermissions!=null)j.perms=pi.requestedPermissions;
+   j.signerSha=signerDigest(pi);j.installedVersion=j.version;j.installedCode=j.versionCode;j.sigMatch=1;
+   Part base=new Part();base.name="base.apk";base.file=new File(ai.sourceDir);base.size=base.file.length();
+   j.parts.add(base);
+   if(ai.splitSourceDirs!=null)for(String s:ai.splitSourceDirs){Part sp=new Part();
+    sp.name=new File(s).getName();sp.file=new File(s);sp.size=sp.file.length();j.parts.add(sp);}
+   for(Part part:j.parts)j.totalSize+=part.size;
+   j.inspect=inspectZip(base.file)
+    +"Installed: "+new Date(pi.firstInstallTime)+" • updated "+new Date(pi.lastUpdateTime)+"\n"
+    +"Source: "+ai.sourceDir+"\n";
+   try{j.sha=sha256File(base.file);}catch(Exception e){}
+   scan(j);showDetails(j);
+  }catch(Exception e){setStatus("Details failed: "+e.getMessage());}}
+ String sha256File(File f)throws Exception{MessageDigest md=MessageDigest.getInstance("SHA-256");
+  try(InputStream in=new FileInputStream(f)){byte[] b=new byte[65536];int n;
+   while((n=in.read(b))>0)md.update(b,0,n);}
+  StringBuilder sb=new StringBuilder();for(byte bb:md.digest())sb.append(String.format("%02x",bb));
+  return sb.toString();}
+ void extractApp(ApplicationInfo ai){setStatus("Extracting "+ai.packageName+"…");
+  new Thread(()->{try{
+   String label=String.valueOf(getPackageManager().getApplicationLabel(ai))
+    .replaceAll("[^A-Za-z0-9._-]+","_");
+   String ver="";try{ver=getPackageManager().getPackageInfo(ai.packageName,0).versionName;if(ver==null)ver="";}catch(Exception e){}
+   ver=ver.replaceAll("[^A-Za-z0-9._-]+","_");
+   List<File> files=new ArrayList<>();files.add(new File(ai.sourceDir));
+   if(ai.splitSourceDirs!=null)for(String s:ai.splitSourceDirs)files.add(new File(s));
+   boolean bundle=files.size()>1;
+   String outName=label+"-"+ver+(bundle?".apks":".apk");
+   OutputStream out;String where;
+   if(Build.VERSION.SDK_INT>=29){
+    ContentValues cv=new ContentValues();
+    cv.put(MediaStore.Downloads.DISPLAY_NAME,outName);
+    cv.put(MediaStore.Downloads.MIME_TYPE,bundle?"application/octet-stream":"application/vnd.android.package-archive");
+    cv.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/SleekInstaller");
+    Uri u=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);
+    if(u==null)throw new Exception("MediaStore refused");
+    out=getContentResolver().openOutputStream(u);where="Downloads/SleekInstaller/"+outName;}
+   else{File dir=new File(getExternalFilesDir(null),"extracts");dir.mkdirs();
+    File f=new File(dir,outName);out=new FileOutputStream(f);where=f.getAbsolutePath();}
+   byte[] buf=new byte[65536];
+   try(OutputStream o=out){
+    if(bundle){ZipOutputStream z=new ZipOutputStream(o);
+     for(File f:files){z.putNextEntry(new ZipEntry(f.getName()));
+      try(InputStream in=new FileInputStream(f)){int n;while((n=in.read(buf))>0)z.write(buf,0,n);}
+      z.closeEntry();}
+     z.finish();}
+    else try(InputStream in=new FileInputStream(files.get(0))){int n;while((n=in.read(buf))>0)o.write(buf,0,n);}}
+   recordHistory("Extracted "+ai.packageName+" → "+where);
+   runOnUiThread(()->setStatus("Extracted to "+where));
+  }catch(Exception e){runOnUiThread(()->setStatus("Extract failed: "+e.getMessage()));}}).start();}
+
+ // ---------- Settings (sub-tabs) ----------
+ void divider(LinearLayout c){View v=new View(this);v.setBackgroundColor(LINE);
+  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Math.max(1,dp(1)));
+  lp.setMargins(0,0,0,0);v.setLayoutParams(lp);c.addView(v);}
+ void section(LinearLayout c,String title,String note){
+  TextView h=tv(title.toUpperCase(Locale.ROOT),11,ACC,true);h.setLetterSpacing(0.14f);
+  h.setPadding(0,dp(22),0,dp(6));c.addView(h);
+  if(note!=null){TextView n=tv(note,12,MUT,false);n.setPadding(0,0,0,dp(8));c.addView(n);}}
+ Switch toggle(LinearLayout c,String label,String key,boolean def,String note){
+  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);
+  row.setMinimumHeight(dp(66));row.setPadding(0,dp(10),0,dp(10));
+  LinearLayout texts=new LinearLayout(this);texts.setOrientation(LinearLayout.VERTICAL);
+  texts.addView(tv(label,15,TEXT,false));if(note!=null){TextView n=tv(note,12,MUT,false);n.setPadding(0,dp(3),dp(16),0);texts.addView(n);}
+  row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
+  Switch sw=new Switch(this);
+  int[][] states={{android.R.attr.state_checked},{}};
+  sw.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{0xFFFFFFFF,MUT}));
+  sw.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{SLEEK?PINK:ACC,SLEEK?0xFF2A1650:0xFF2A2140}));
+  sw.setChecked(p.getBoolean(key,def));sw.setShowText(false);
+  sw.setOnCheckedChangeListener((v,chk)->{p.edit().putBoolean(key,chk).apply();haptic(v);
+   if(key.equals("bar_labels")||key.equals("floating_bar")||key.equals("glass"))buildKeepScroll();});row.addView(sw);
+  row.setOnClickListener(v->sw.setChecked(!sw.isChecked()));
+  c.addView(row);divider(c);return sw;}
+ ArrayAdapter<String> spinnerAdapter(String[] options){
+  return new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,options){
+   public View getView(int pos,View cv,ViewGroup parent){TextView t=(TextView)super.getView(pos,cv,parent);
+    t.setTextColor(TEXT);return t;}
+   public View getDropDownView(int pos,View cv,ViewGroup parent){TextView t=(TextView)super.getDropDownView(pos,cv,parent);
+    t.setTextColor(TEXT);t.setBackgroundColor(CARD);t.setPadding(dp(16),dp(14),dp(16),dp(14));t.setTextSize(14);return t;}};}
+ void choice(LinearLayout c,String label,String key,String[] options,String def){choice(c,label,key,options,def,null);}
+ void choice(LinearLayout c,String label,String key,String[] options,String def,String note){
+  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+  row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(dp(66));row.setPadding(0,dp(10),0,dp(10));
+  LinearLayout texts=new LinearLayout(this);texts.setOrientation(LinearLayout.VERTICAL);
+  texts.addView(tv(label,15,TEXT,false));
+  if(note!=null){TextView n=tv(note,12,MUT,false);n.setPadding(0,dp(3),dp(16),0);texts.addView(n);}
+  row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
+  String cur=p.getString(key,def);
+  TextView val=tv(cur+"  ›",12,ACC,true);val.setGravity(Gravity.END);
+  val.setSingleLine(false);val.setEllipsize(null);val.setMaxWidth(dp(170));
+  val.setBackground(glassBg(10));val.setPadding(dp(10),dp(7),dp(10),dp(7));
+  row.addView(val,new LinearLayout.LayoutParams(-2,-2));
+  row.setOnClickListener(v->{haptic(v);
+   String[] items=new String[options.length];
+   for(int i=0;i<options.length;i++)items[i]=(options[i].equals(p.getString(key,def))?"●  ":"○  ")+options[i];
+   showMenu(label,items,idx->{if(options[idx].equals(p.getString(key,def)))return;
+    p.edit().putString(key,options[idx]).apply();
+    if(key.equals("theme"))p.edit().putString("accent","Preset").apply();
+    setStatus(label+": "+options[idx]);
+    if(key.equals("theme")||key.equals("ui_style")||key.equals("accent")||key.equals("corners")||key.equals("density")||key.equals("font_scale")){applyTheme();buildKeepScroll();}
+    else if(key.equals("app_sort")){appCache=null;buildKeepScroll();}
+    else buildKeepScroll();});});
+  c.addView(row);divider(c);}
+ // searchable settings index: label | tab | keywords
+ static final String[][] SET_INDEX={
+  {"Install mode / authorizer","0","root shizuku dhizuku session privilege silent"},
+  {"Default installer / stop system installer","0","default system installer disable keep restore packageinstaller always handler"},
+  {"Presentation","0","dialog notification background ignore auto external request"},
+  {"Auto-install after picking","0","auto silent confirm"},
+  {"Confirm before install","0","popup sheet dialog"},
+  {"Delete source after install","0","delete file cleanup"},
+  {"Smart split selection","0","abi density language splits"},
+  {"Restore queue on launch","0","queue restore batch"},
+  {"Per-app profiles","0","profile per app package"},
+  {"Smart authorization fallback","0","root fallback session"},
+  {"Require device authentication","0","biometric pin pattern lock"},
+  {"Record operation history","0","history log records"},
+  {"Install location","0","internal external storage"},
+  {"Battery optimizations","0","battery background"},
+  {"Allow downgrade","1","downgrade older version flag"},
+  {"Grant all runtime permissions","1","grant permissions flag"},
+  {"Bypass low target SDK block","1","target sdk old app flag"},
+  {"Install for all users","1","user all flag"},
+  {"Package verification","1","verification skip flag"},
+  {"DexOpt after root install","1","dexopt compile speed"},
+  {"Install reason","1","reason user policy restore setup"},
+  {"Package source","1","source store downloaded local"},
+  {"Target user ID","1","user id secondary"},
+  {"Installer package","1","installer package play vending record"},
+  {"Theme presets","2","theme color dark sleek glass pink violet fox"},
+  {"Accent color","2","accent color pink violet"},
+  {"UI style","2","material miuix glass style"},
+  {"Floating bottom bar","2","bar navigation floating dock"},
+  {"Colorful dialog","2","dialog sheet tint icon color"},
+  {"Install result notifications","2","notification result"},
+  {"Smart suggestions","2","suggestions fixes sheet"},
+  {"Offline safety scan","3","scan safety risk heuristic"},
+  {"Block high-risk","3","block risk score"},
+  {"Block signature mismatch","3","signature mismatch signer"},
+  {"Blacklist","3","blacklist block package"},
+  {"Installer profiles","4","profile save restore named"},
+  {"Backup & restore","4","backup export import json"}};
+ // ---------- Default installer (v3.2) ----------
+ // Research: Android has NO RoleManager "installer" role and no public API
+ // to force a third-party APK handler default. Preferred-activity ("Always")
+ // is user-chosen; clearing the rival's defaults re-prompts. The system
+ // installer UI (com.google.android.packageinstaller on GMS,
+ // com.android.packageinstaller on AOSP) can be stopped reversibly with
+ // root: pm disable-user --user 0 <pkg> / pm enable --user 0 <pkg>
+ // (+ pm install-existing if it was removed for the user). It is kept on
+ // the system partition, never deleted. WARNING: that UI also shows
+ // Session-install + uninstall confirmations, so Session mode breaks
+ // while stopped; Root pm installs do not need it.
+ static final String[] SYS_INSTALLERS={"com.google.android.packageinstaller","com.android.packageinstaller"};
+ List<String> sysInstallerPkgs(){
+  LinkedHashSet<String> out=new LinkedHashSet<>();
+  for(String pkg:SYS_INSTALLERS)try{
+   getPackageManager().getApplicationInfo(pkg,PackageManager.MATCH_DISABLED_COMPONENTS|PackageManager.MATCH_UNINSTALLED_PACKAGES);
+   out.add(pkg);}catch(Exception e){}
+  try{Intent probe=new Intent(Intent.ACTION_VIEW);
+   probe.setDataAndType(Uri.parse("content://sleek/probe.apk"),"application/vnd.android.package-archive");
+   for(ResolveInfo ri:getPackageManager().queryIntentActivities(probe,PackageManager.MATCH_DISABLED_COMPONENTS)){
+    String pkg=ri.activityInfo.packageName;
+    if(pkg.equals(getPackageName()))continue;
+    if((ri.activityInfo.applicationInfo.flags&ApplicationInfo.FLAG_SYSTEM)!=0
+      &&(pkg.contains("packageinstaller")||pkg.contains("package_installer")))out.add(pkg);}
+  }catch(Exception e){}
+  return new ArrayList<>(out);}
+ String sysInstallerState(String pkg){
+  try{ApplicationInfo ai=getPackageManager().getApplicationInfo(pkg,
+    PackageManager.MATCH_DISABLED_COMPONENTS|PackageManager.MATCH_UNINSTALLED_PACKAGES);
+   int st=getPackageManager().getApplicationEnabledSetting(pkg);
+   if(!ai.enabled||st==PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+     ||st==PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+     ||st==PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)return "stopped/disabled";
+   return "enabled";
+  }catch(Exception e){return "not found for this user";}}
+ boolean sysInstallerDisabled(){
+  List<String> pkgs=sysInstallerPkgs();if(pkgs.isEmpty())return false;
+  for(String pkg:pkgs)if(sysInstallerState(pkg).equals("enabled"))return false;
+  return true;}
+ void confirmSheet(String title,String body,String action,Runnable onGo){
+  Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+  LinearLayout sheet=new LinearLayout(this);sheet.setOrientation(LinearLayout.VERTICAL);
+  GradientDrawable bg=grad(CARD,CARD2,28);float r=dp(28);bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
+  bg.setStroke(Math.max(1,dp(1)),LINE);sheet.setBackground(bg);sheet.setPadding(dp(24),dp(16),dp(24),dp(20));
+  View handle=new View(this);handle.setBackground(glassBg(999));
+  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(dp(44),dp(5));
+  hlp.gravity=Gravity.CENTER_HORIZONTAL;hlp.setMargins(0,0,0,dp(10));handle.setLayoutParams(hlp);sheet.addView(handle);
+  sheet.addView(tv(title,17,TEXT,true));
+  TextView b=tv(body,14,MUT,false);b.setPadding(0,dp(8),0,dp(8));sheet.addView(b);
+  Button go=btn(action,true);go.setOnClickListener(v->{d.dismiss();onGo.run();});sheet.addView(go);
+  Button no=btn("Cancel \u2014 change nothing",false);no.setOnClickListener(v->d.dismiss());sheet.addView(no);
+  applyPoppins(sheet);d.setContentView(sheet);
+  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+   WindowManager.LayoutParams lp=w.getAttributes();lp.width=-1;lp.gravity=Gravity.BOTTOM;w.setAttributes(lp);}
+  d.show();}
+ void sysInstallerRootAction(String mode){
+  List<String> pkgs=sysInstallerPkgs();
+  if(pkgs.isEmpty()&&!mode.equals("restore")){
+   setStatus("No system installer found for this user \u2014 nothing to stop. Sleek is already the only handler Android can pick; open an APK and choose Sleek \u2192 Always if prompted.");
+   recordHistory("Default installer: no system installer found, nothing stopped");return;}
+  if(pkgs.isEmpty())pkgs=Arrays.asList(SYS_INSTALLERS);
+  StringBuilder cmd=new StringBuilder();cmd.append("id; ");
+  for(String pkg:pkgs){
+   if(mode.equals("disable")){
+    cmd.append("cmd package clear-preferred-activities --user 0 ").append(shellQuote(pkg)).append(" 2>&1; ");
+    cmd.append("pm clear-preferred-activities ").append(shellQuote(pkg)).append(" 2>&1; ");
+    cmd.append("pm disable-user --user 0 ").append(shellQuote(pkg)).append(" 2>&1; ");
+   }else{
+    cmd.append("pm install-existing --user 0 ").append(shellQuote(pkg)).append(" 2>&1; ");
+    cmd.append("pm enable --user 0 ").append(shellQuote(pkg)).append(" 2>&1; ");
+   }
+   cmd.append("echo STATE ").append(pkg).append(" $(pm list packages -d --user 0 | grep -x ").append(shellQuote("package:"+pkg)).append(" || echo enabled); ");}
+  setStatus((mode.equals("disable")?"Stopping":"Restoring")+" system installer via root\u2026 grant the su prompt if shown.");
+  new Thread(()->{try{String out=runSu(cmd.toString());
+    boolean rootOk=out.contains("uid=0");
+    boolean nowDisabled=sysInstallerDisabled();
+    boolean ok=rootOk&&(mode.equals("disable")?nowDisabled:!nowDisabled);
+    runOnUiThread(()->{
+     p.edit().putString("sys_installer_log",out.trim()).apply();
+     if(ok&&mode.equals("disable")){
+      p.edit().putString("sys_installer_mode","Disable system installer (root)")
+       .putString("mode","Root (Magisk/KernelSU/APatch)").apply();
+      setStatus("System installer stopped (kept, reversible). Authorizer switched to Root \u2014 Session confirmations need the system UI. Restore anytime below. Log: "+out.trim());
+     }else if(ok){
+      p.edit().putString("sys_installer_mode","Restore system").apply();
+      setStatus("System installer restored/enabled. Pick Sleek \u2192 Always on next APK to keep Sleek default. Log: "+out.trim());
+     }else setStatus("System installer "+mode+" did not verify (root="+(rootOk?"granted":"denied/unavailable")
+       +", now "+(nowDisabled?"stopped":"enabled")+"). Nothing claimed. Output: "+out.trim());
+     recordHistory("Default installer "+mode+" \u2014 "+(ok?"OK":"NOT VERIFIED")+": "+out.trim());
+     build();});
+   }catch(Exception e){runOnUiThread(()->{
+     setStatus("System installer "+mode+" failed: "+e.getMessage());
+     recordHistory("Default installer "+mode+" FAILED: "+e.getMessage());build();});}}).start();}
+ void defaultInstallerCard(){
+  LinearLayout c=card("Default installer \u2014 Sleek first");
+  section(c,"Stop, keep, or restore the system installer",
+   "Android has no installer role/default API, so Sleek can't force itself default. Keep-system = choose Sleek \u2192 Always once. Stop-system = root disable-user (kept on device, reversible) so APKs fall to Sleek.");
+  List<String> pkgs=sysInstallerPkgs();
+  StringBuilder st=new StringBuilder();
+  st.append("Mode: ").append(p.getString("sys_installer_mode","Keep system (Sleek via Always)"));
+  st.append("\nAuthorizer: ").append(p.getString("mode","Session (system)"));
+  if(pkgs.isEmpty())st.append("\nSystem installer: none found for this user (already gone/stopped \u2014 Sleek is the handler left).");
+  for(String pkg:pkgs)st.append("\n\u2022 ").append(pkg).append(" \u2014 ").append(sysInstallerState(pkg));
+  c.addView(tv(st.toString(),13,MUT,false));
+  Button keep=btn("Keep system \u2014 make Sleek default (Always)",false);
+  keep.setOnClickListener(v->{
+   p.edit().putString("sys_installer_mode","Keep system (Sleek via Always)").apply();
+   recordHistory("Default installer: keep system, Sleek via Always");
+   showMenu("Make Sleek the default",new String[]{
+    "1. Clear system installer defaults (App info)",
+    "2. Open default apps settings",
+    "3. Allow install unknown apps (Sleek)",
+    "Then open any APK \u2192 Sleek Installer \u2192 Always"},idx->{
+    if(idx==0){List<String> ps=sysInstallerPkgs();
+     if(ps.isEmpty())setStatus("No system installer to clear defaults for.");
+     else try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+ps.get(0))));}
+      catch(Exception e){setStatus(e.getMessage());}}
+    else if(idx==1){try{startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));}
+     catch(Exception e){try{startActivity(new Intent(Settings.ACTION_SETTINGS));}catch(Exception e2){setStatus(e2.getMessage());}}}
+    else if(idx==2){try{startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}
+     catch(Exception e){setStatus(e.getMessage());}}
+    else setStatus("Open an APK from Files/browser, pick Sleek Installer, tap Always. In App info use Open by default \u2192 Clear defaults first if Sleek isn't offered. No installer role exists to request.");});});
+  c.addView(keep);
+  Button stop=btn("Stop system installer (root, keep it, reversible)",true);
+  stop.setOnClickListener(v->confirmSheet("Stop system installer?",
+   "Root will run pm disable-user --user 0 on "+(pkgs.isEmpty()?"the system installer":String.join(", ",pkgs))
+   +" and clear its preferred activities. It stays installed and Restore re-enables it.\n\n"
+   +"Heads-up: its UI also confirms Session installs + uninstalls, so those break while stopped. "
+   +"Sleek will switch Authorizer to Root (pm installs don't need that UI). "
+   +"If root is denied, nothing is claimed changed.",
+   "Stop it \u2014 use Sleek + Root",()->sysInstallerRootAction("disable")));
+  c.addView(stop);
+  Button restore=btn("Restore system installer (root)",false);
+  restore.setOnClickListener(v->confirmSheet("Restore system installer?",
+   "Root will pm install-existing (if removed for this user) + pm enable --user 0 on "
+   +(pkgs.isEmpty()?String.join(", ",SYS_INSTALLERS):String.join(", ",pkgs))
+   +". Session/uninstall confirmations come back. Sleek stays installed; re-pick Sleek \u2192 Always if Android asks again.",
+   "Restore system installer",()->sysInstallerRootAction("restore")));
+  c.addView(restore);
+  c.addView(tv("Recovery if anything looks stuck: Restore above, or Termux/ADB: pm enable --user 0 com.google.android.packageinstaller (or com.android.packageinstaller). Every action is logged in History.",12,MUT,false));
+ }
+ void settingsTab(){
+  LinearLayout sc=card(null);
+  int profCount=0;for(String l:p.getString("profiles","").split("\n"))if(l.contains("|"))profCount++;
+  sc.addView(eyebrow("Current setup"));
+  sc.addView(tv(p.getString("mode","Session (system)"),17,TEXT,true));
+  sc.addView(tv("Presentation: "+p.getString("presentation","Dialog")
+   +"  •  Theme: "+p.getString("theme","Sleek")
+   +"\n"+profCount+" profiles  •  Blacklist: "
+   +(p.getString("blacklist","").trim().isEmpty()?"empty":p.getString("blacklist","").split(",").length+" packages")
+   +"  •  Tap a value to change it",12,MUT,false));
+  EditText setSearch=new EditText(this);setSearch.setBackground(glassBg(999));
+  setSearch.setPadding(dp(16),dp(14),dp(16),dp(14));setSearch.setHint("Search settings…");
+  setSearch.setText(p.getString("settings_query",""));setSearch.setTextColor(TEXT);setSearch.setHintTextColor(MUT);
+  setSearch.setSingleLine(true);
+  LinearLayout.LayoutParams qlp=new LinearLayout.LayoutParams(-1,-2);qlp.setMargins(0,dp(16),0,dp(8));
+  setSearch.setLayoutParams(qlp);sc.addView(setSearch);
+  LinearLayout results=new LinearLayout(this);results.setOrientation(LinearLayout.VERTICAL);sc.addView(results);
+  Runnable[] render={null};
+  render[0]=()->{results.removeAllViews();
+   String q=setSearch.getText().toString().trim().toLowerCase(Locale.ROOT);
+   p.edit().putString("settings_query",q).apply();
+   if(q.isEmpty())return;int shown=0;
+   for(String[] e:SET_INDEX){if(!(e[0].toLowerCase(Locale.ROOT).contains(q)||e[2].contains(q)))continue;
+    if(++shown>8)break;final int dest=Integer.parseInt(e[1]);
+    TextView r=tv("›  "+e[0]+"   ·   "+new String[]{"Authorizer","Install options","Appearance","Safety","Profiles"}[dest],14,TEXT,false);
+    r.setPadding(dp(14),dp(13),dp(14),dp(13));r.setBackground(glassBg(14));
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,0,0,dp(8));r.setLayoutParams(lp);
+    r.setOnClickListener(v->{subTab=dest;build();setStatus(e[0]+" — in "+new String[]{"Authorizer","Install options","Appearance","Safety","Profiles"}[dest]);});
+    results.addView(r);}
+   if(shown==0)results.addView(tv("No match — try root, theme, blacklist, profile.",12,MUT,false));};
+  setSearch.addTextChangedListener(new android.text.TextWatcher(){
+   public void beforeTextChanged(CharSequence a,int b,int c,int d){}
+   public void onTextChanged(CharSequence a,int b,int c,int d){render[0].run();}
+   public void afterTextChanged(android.text.Editable a){}});
+  render[0].run();
+  Button cust=btn("Customize look",false);cust.setOnClickListener(v->showCustomizeMenu());sc.addView(cust);
+  HorizontalScrollView hsv=new HorizontalScrollView(this);hsv.setHorizontalScrollBarEnabled(false);
+  LinearLayout subs=new LinearLayout(this);subs.setOrientation(LinearLayout.HORIZONTAL);hsv.addView(subs);
+  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(-1,-2);hlp.setMargins(0,dp(4),0,dp(12));
+  hsv.setLayoutParams(hlp);content.addView(hsv);
+  String[] names={"Authorizer","Install options","Appearance","Safety","Profiles"};
+  for(int i=0;i<names.length;i++){final int idx=i;Button b=smallBtn(names[i],subTab==i);
+   {LinearLayout.LayoutParams blp2=new LinearLayout.LayoutParams(-2,-2);blp2.setMargins(0,0,dp(8),0);b.setLayoutParams(blp2);}
+   b.setOnClickListener(v->{subTab=idx;build();});subs.addView(b);}
+  if(subTab==0){
+   LinearLayout a=card("Authorizer & presentation");
+   section(a,"Authorizer","Privilege backend for installs. Profile authorizer follows this unless overridden.");
+   choice(a,"Install mode / authorizer","mode",
+    new String[]{"Session (system)","Root (Magisk/KernelSU/APatch)","Shizuku (gated — API not bundled)"},"Session (system)","Session confirms each install; Root is silent; Shizuku is detected-only, never faked.");
+   a.addView(tv("Session: Android confirms each install; privileged flags below are ignored by the system. Root: silent pm install / install-create+write+commit for splits (falls back to Session on failure). Shizuku: detected only in "+VER+" — falls back to Session, never fakes silent install.",12,MUT,false));
+   section(a,"Install flow",null);
+   toggle(a,"Auto-install after picking","auto_install",false,"Skips confirm popup; Session may still show the system dialog.");
+   toggle(a,"Confirm before install","confirm_install",true,"Bottom-sheet details popup before installing.");
+   toggle(a,"Delete source after install","delete_after",false,"Only on success, and only when the file provider allows deletion.");
+   toggle(a,"Smart split selection","smart_splits",true,"Auto-unchecks wrong ABI / density / extra language splits.");
+   toggle(a,"Restore queue on launch","restore_queue",true,"Re-analyzes picked files you granted access to.");
+   toggle(a,"Per-app profiles","per_app_profiles",true,"Saved per-package options re-apply when that app is picked again.");
+   section(a,"Presentation","How external install requests are handled (InstallerX profile modes).");
+   choice(a,"Presentation (external install requests)","presentation",
+    new String[]{"Dialog","Dialog auto-install","Background queue","Ignore requests"},"Dialog","Notification mode needs a foreground service Sleek does not fake.");
+   a.addView(tv("Dialog: Universal bottom sheet. Dialog auto: sheet opens and installs itself. Background: queue silently. Ignore: block the request (InstallerX profile modes; notification mode needs a foreground service Sleek doesn't fake).",12,MUT,false));
+   section(a,"Authorization & records",null);
+   toggle(a,"Smart authorization fallback","smart_auth",true,"Root fails → automatically fall back to system session. Off = fail hard.");
+   toggle(a,"Require device authentication to install","biometric",false,"PIN/pattern/biometric confirm in the install sheet, when the device has a lock.");
+   toggle(a,"Record operation history","history_enabled",true,"Up to 100 install/extract records.");
+   Button batt=btn("Ignore battery optimizations",false);
+   batt.setOnClickListener(v->{try{startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+getPackageName())));
+    }catch(Exception e){try{startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));}catch(Exception e2){setStatus(e2.getMessage());}}});
+   a.addView(batt);
+   choice(a,"Install location","location",new String[]{"Auto","Internal","External"},"Auto","Where Android places the app when it allows a choice.");
+   LinearLayout auth=card("Authorizer status (explicit checks only)");
+   auth.addView(tv("Nothing privileged runs in the background. Root is requested only when you tap below or install in Root mode.",13,MUT,false));
+   TextView out=tv("Not checked yet.",14,MUT,false);auth.addView(out);
+   Button root=btn("Check root (su -c id)",true);
+   root.setOnClickListener(v->{out.setText("Requesting root…");
+    new Thread(()->{try{String o=runSu("id");
+      runOnUiThread(()->out.setText(o.contains("uid=0")?"Root granted: "+o.trim():"Root response: "+o.trim()));
+     }catch(Exception e){runOnUiThread(()->out.setText("Root unavailable/denied: "+e.getMessage()));}}).start();});
+   auth.addView(root);
+   Button shiz=btn("Detect Shizuku",false);
+   shiz.setOnClickListener(v->out.setText(shizukuInstalled()
+    ?"Shizuku app installed. "+VER+" detects it but doesn't bundle the Shizuku API — silent Shizuku installs are gated; use Session or Root."
+    :"Shizuku app not found. Install/start Shizuku, or use Session/Root mode."));auth.addView(shiz);
+   Button dhiz=btn("About Dhizuku / device owner",false);
+   dhiz.setOnClickListener(v->out.setText("Dhizuku needs device-owner setup on an account-free device. Not bundled in "+VER+" — honest gate, no fake toggle."));auth.addView(dhiz);
+   defaultInstallerCard();
+  }else if(subTab==1){
+   LinearLayout b=card("Install options");
+   section(b,"Privileged flags","Root mode only — Android ignores these in Session installs.");
+   toggle(b,"Replace existing app (-r)","replace",true,"Reinstall/update over the existing copy.");
+   toggle(b,"Allow downgrade (-d)","downgrade",false,"Root only; Session installs of older versions fail in Android.");
+   toggle(b,"Allow test-only apps (-t)","allow_test",false,"Apps marked testOnly in their manifest.");
+   toggle(b,"Grant all runtime permissions (-g)","grant_perms",false,"App never prompts for runtime permissions.");
+   toggle(b,"Bypass low target SDK block","bypass_low_target",false,"Android 14+ root flag; ignored below 14.");
+   toggle(b,"Install for all users (--user all)","all_users",false,"Every Android user/profile on the device.");
+   toggle(b,"Package verification","verification",true,"Off adds --skip-verification in Root mode.");
+   toggle(b,"Don't kill running app (--dont-kill)","dont_kill",false,"Root flag; update without force-stopping first where ROM allows.");
+   toggle(b,"Instant app (--instant)","instant_app",false,"Root flag; ephemeral install.");
+   toggle(b,"Force queryable (--force-queryable)","force_queryable",false,"Root flag; other apps can see this package.");
+   toggle(b,"Request update ownership","update_ownership",false,"Root flag / session where supported; future updates need your OK.");
+   toggle(b,"DexOpt after root install","dexopt",false,"cmd package compile -m speed -f after a successful Root install.");
+   section(b,"Install metadata","Recorded with the install; does not change who started it.");
+   choice(b,"Install reason","install_reason",new String[]{"Unspecified","User","Policy","Device restore","Device setup"},"Unspecified");
+   choice(b,"Package source (session)","package_source",new String[]{"Local file","Store","Downloaded file","Other","Unspecified"},"Local file");
+   b.addView(tv("Target user ID (root --user, blank = current; ignored if All users is on):",13,MUT,false));
+   EditText tu=new EditText(this);tu.setBackground(glassBg(20));tu.setPadding(dp(16),dp(14),dp(16),dp(14));
+   tu.setText(p.getString("target_user",""));tu.setHint("0");tu.setTextColor(TEXT);tu.setHintTextColor(MUT);
+   tu.setSingleLine(true);tu.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);b.addView(tu);
+   Button saveTu=btn("Save target user",false);
+   saveTu.setOnClickListener(v->{String v2=tu.getText().toString().trim();
+    if(!v2.isEmpty()&&!v2.matches("[0-9]+")){setStatus("Target user must be a number.");return;}
+    p.edit().putString("target_user",v2).apply();setStatus("Target user saved.");});b.addView(saveTu);
+   Button adbVerify=btn("Disable ADB install verification (root)",false);
+   adbVerify.setOnClickListener(v->new Thread(()->{try{
+     String o=runSu("settings put global verifier_verify_adb_installs 0; settings get global verifier_verify_adb_installs");
+     runOnUiThread(()->setStatus("ADB verify now: "+o.trim()+" (0 = disabled). Re-enable: settings put global verifier_verify_adb_installs 1"));
+    }catch(Exception e){runOnUiThread(()->setStatus("ADB verify toggle failed: "+e.getMessage()));}}).start());
+   b.addView(adbVerify);
+   b.addView(tv("Installer package to record (root -i, blank = default). Note: this changes the recorded installer, not who started the install, and won't fool Play.",13,MUT,false));
+   EditText ip=new EditText(this);ip.setBackground(glassBg(20));ip.setPadding(dp(16),dp(14),dp(16),dp(14));
+   ip.setText(p.getString("installer_pkg",""));ip.setHint("com.android.vending");
+   ip.setTextColor(TEXT);ip.setHintTextColor(MUT);ip.setSingleLine(true);b.addView(ip);
+   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+   String[][] presets={{"Default",""},{"Play","com.android.vending"},{"F-Droid","org.fdroid.fdroid"},{"Aurora","com.aurora.store"},{"Amazon","com.amazon.venezia"},{"Samsung","com.sec.android.app.samsungapps"},{"Xiaomi","com.xiaomi.market"},{"Huawei","com.huawei.appmarket"}};
+   HorizontalScrollView hsv2=new HorizontalScrollView(this);hsv2.setHorizontalScrollBarEnabled(false);
+   LinearLayout prow=new LinearLayout(this);prow.setOrientation(LinearLayout.HORIZONTAL);hsv2.addView(prow);
+   for(String[] pr:presets){Button pb=smallBtn(pr[0],false);
+    pb.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+    pb.setOnClickListener(v->{ip.setText(pr[1]);p.edit().putString("installer_pkg",pr[1]).apply();
+     setStatus("Installer package: "+(pr[1].isEmpty()?"default":pr[1]));});prow.addView(pb);}
+   b.addView(hsv2);
+   Button saveIp=btn("Save installer package",false);
+   saveIp.setOnClickListener(v->{String v2=ip.getText().toString().trim();
+    if(!v2.isEmpty()&&!v2.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")){
+     setStatus("That doesn't look like a package name — not saved.");return;}
+    p.edit().putString("installer_pkg",v2).apply();setStatus("Installer package saved.");});b.addView(saveIp);
+  }else if(subTab==2){
+   LinearLayout c=card("Appearance");
+   section(c,"Style","Sleek dark glass is the default theme. Changes apply instantly everywhere.");
+   choice(c,"UI style","ui_style",new String[]{"Material","Miuix-like","Phantom Glass"},"Material");
+   c.addView(tv("Theme presets",15,TEXT,true));
+   c.addView(tv("Tap a theme to apply it everywhere instantly. The accent color resets to the theme preset.",12,MUT,false));
+   for(int i=0;i<THEMES.length;i+=2){LinearLayout pr=new LinearLayout(this);pr.setOrientation(LinearLayout.HORIZONTAL);
+    for(int k=i;k<Math.min(i+2,THEMES.length);k++){final String tn=THEMES[k];
+     boolean cur=tn.equals(p.getString("theme","Sleek"));
+     Button pb=smallBtn((cur?"● ":"")+tn,cur);pb.setTextSize(11);
+     pb.setOnClickListener(v->{p.edit().putString("theme",tn).putString("accent","Preset").apply();applyTheme();buildKeepScroll();setStatus("theme: "+tn);});
+     pr.addView(pb);}c.addView(pr);}
+   choice(c,"Accent color","accent",new String[]{"Preset","Violet","Pink","Blue","Green","Orange","White"},"Preset");
+   choice(c,"Corners","corners",new String[]{"Rounded","Soft","Extra round"},"Rounded");
+   choice(c,"Density","density",new String[]{"Comfortable","Compact"},"Comfortable");
+   choice(c,"Font size","font_scale",new String[]{"Normal","Small","Large"},"Normal");
+   section(c,"Navigation & surfaces",null);
+   toggle(c,"Floating bottom bar","floating_bar",true,"InstallerX-style pill bar; off docks it full-width.");
+   toggle(c,"Bottom-bar labels","bar_labels",true,"Off shows icons only.");
+   toggle(c,"Glass surfaces","glass",true,"Off = solid cards.");
+   toggle(c,"Haptics","haptics",true,"Long-press, bar and settings taps.");
+   LinearLayout d=card("Install dialog");
+   section(d,"Sheet behaviour","The colorful bottom-sheet shown for each package.");
+   toggle(d,"Colorful dialog","colorful_dialog",true,"Tint the sheet from the app icon color.");
+   toggle(d,"Show file path in dialog","dialog_path",true,null);
+   toggle(d,"Show initiator in dialog","dialog_initiator",false,"Which app sent the package, when Android tells us.");
+   toggle(d,"Dismissing dialog cancels","dismiss_cancels",true,"Off = sheet can't be swiped/tapped away mid-install.");
+   toggle(d,"Long-press Install queues it","longpress_queue",true,"Background/queue instead of installing now.");
+   toggle(d,"Tap icon copies details","icon_tap_copy",true,"Long-press icon always opens its menu.");
+   toggle(d,"Install result notifications","notifications",true,"Success/failure notification after each install.");
+   toggle(d,"Extended menu in sheet","extended_menu",true,"Options, details expander and per-app profile in the install sheet.");
+   toggle(d,"Expand details by default","expand_details",false,"Temporary settings/details open when the sheet opens.");
+   toggle(d,"Show only differences (updates)","diff_only",false,"Trim the metadata grid on updates to what changed.");
+   toggle(d,"Smart suggestions","smart_suggestions",true,"Actionable fixes in the sheet: downgrade, signature, risk.");
+  }else if(subTab==3){
+   LinearLayout c=card("Safety");
+   section(c,"Offline scan","Heuristic only — not antivirus, no uploads.");
+   toggle(c,"Scan before install","scan",true,"Permission/flag/signature heuristic + SHA-256. Not antivirus, no uploads, no INTERNET permission.");
+   toggle(c,"Block high-risk (score ≥ 70)","block_high_risk",false,"Enforced on every install path, popup included.");
+   toggle(c,"Block signature mismatch","block_sig_mismatch",false,"Refuse updates signed by a different key than the installed copy.");
+   toggle(c,"Block unknown signature","block_unknown_sig",false,"Refuse packages whose signer can't be read.");
+   c.addView(tv("No VirusTotal/upload scanning — that needs network + your API key + per-file consent. Hashes are shown in Details so you can check them yourself.",13,MUT,false));
+   LinearLayout b=card("Blacklist");
+   section(b,"Blocked packages","Matched installs are refused on every path.");
+   b.addView(tv("Package names to block (comma separated):",13,MUT,false));
+   EditText bl=new EditText(this);bl.setBackground(glassBg(20));bl.setPadding(dp(16),dp(14),dp(16),dp(14));
+   bl.setText(p.getString("blacklist",""));bl.setTextColor(TEXT);b.addView(bl);
+   Button save=btn("Save blacklist",false);
+   save.setOnClickListener(v->{p.edit().putString("blacklist",bl.getText().toString()).apply();
+    setStatus("Blacklist saved.");});b.addView(save);
+  }else profilesTab();
+ }
+ String serializeOptions(){StringBuilder sb=new StringBuilder();
+  for(String k:new String[]{"mode","location","installer_pkg"})
+   sb.append(k).append("=").append(p.getString(k,"")).append(";");
+  for(String k:new String[]{"replace","downgrade","allow_test","grant_perms","bypass_low_target",
+      "all_users","verification","auto_install","delete_after","confirm_install"})
+   sb.append(k).append("=").append(p.getBoolean(k,false)).append(";");
+  return sb.toString();}
+ void applyProfileString(String prof){SharedPreferences.Editor e=p.edit();
+  for(String part:prof.split(";")){String[] kv=part.split("=",2);if(kv.length<2)continue;
+   if(kv[1].equals("true")||kv[1].equals("false"))e.putBoolean(kv[0],Boolean.parseBoolean(kv[1]));
+   else e.putString(kv[0],kv[1]);}
+  e.apply();}
+ void profilesTab(){
+  LinearLayout d=card("Installer profiles");
+  d.addView(tv("Save the current mode + flags as a named profile; restore in one tap. Per-app profiles (from the install popup) re-apply automatically.",13,MUT,false));
+  EditText name=new EditText(this);name.setBackground(glassBg(20));name.setPadding(dp(16),dp(14),dp(16),dp(14));
+  name.setHint("Profile name (e.g. Silent root)");name.setTextColor(TEXT);name.setHintTextColor(MUT);
+  name.setSingleLine(true);d.addView(name);
+  Button saveP=btn("Save current options as profile",true);
+  saveP.setOnClickListener(v->{String n=name.getText().toString().trim().replaceAll("[|\\n]"," ");
+   if(n.isEmpty()){setStatus("Give the profile a name first.");return;}
+   String all=p.getString("profiles","");
+   StringBuilder sb=new StringBuilder();
+   for(String line:all.split("\n"))if(!line.startsWith(n+"|")&&!line.trim().isEmpty())sb.append(line).append("\n");
+   sb.append(n).append("|").append(serializeOptions()).append("\n");
+   p.edit().putString("profiles",sb.toString()).apply();setStatus("Profile saved: "+n);build();});
+  d.addView(saveP);
+  String all=p.getString("profiles","");
+  if(all.trim().isEmpty())d.addView(tv("No profiles saved yet.",13,MUT,false));
+  for(String line:all.split("\n")){if(line.trim().isEmpty())continue;
+   String[] parts=line.split("\\|",2);if(parts.length<2)continue;
+   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+   row.setGravity(Gravity.CENTER_VERTICAL);
+   row.addView(tv(parts[0],15,TEXT,false),new LinearLayout.LayoutParams(0,-2,1));
+   Button load=smallBtn("Apply",true);
+   load.setOnClickListener(v->{applyProfileString(parts[1]);setStatus("Profile applied: "+parts[0]);build();});
+   row.addView(load);
+   Button del=smallBtn("Delete",false);
+   del.setOnClickListener(v->{StringBuilder sb=new StringBuilder();
+    for(String l:p.getString("profiles","").split("\n"))
+     if(!l.startsWith(parts[0]+"|")&&!l.trim().isEmpty())sb.append(l).append("\n");
+    p.edit().putString("profiles",sb.toString()).apply();build();});
+   row.addView(del);d.addView(row);}
+  LinearLayout bk=card("Backup & restore");
+  bk.addView(tv("Settings, profiles, blacklist and history to a JSON file you choose. Nothing leaves the device unless you share that file.",13,MUT,false));
+  Button exp=btn("Export backup",false);
+  exp.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+   i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/json");
+   i.putExtra(Intent.EXTRA_TITLE,"sleek-installer-backup.json");
+   try{startActivityForResult(i,11);}catch(Exception e){setStatus(e.getMessage());}});bk.addView(exp);
+  Button imp=btn("Import backup",false);
+  imp.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+   i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");
+   try{startActivityForResult(i,12);}catch(Exception e){setStatus(e.getMessage());}});bk.addView(imp);
+  LinearLayout cr=card("Credits & inspiration");
+  cr.addView(tv("Settings organization inspired by InstallerX Revived and Universal Installer (public feature lists). All code and art here are original; no assets copied. By Cali.",13,MUT,false));
+ }
+ void exportBackup(Uri uri){new Thread(()->{try{
+   JSONObject o=new JSONObject();o.put("app","sleek-installer");o.put("version",VER);
+   JSONObject vals=new JSONObject();
+   for(Map.Entry<String,?> e:p.getAll().entrySet()){
+    if(e.getKey().equals("queue_uris")||e.getKey().startsWith("pending_"))continue;
+    vals.put(e.getKey(),e.getValue());}
+   o.put("prefs",vals);
+   try(OutputStream out=getContentResolver().openOutputStream(uri)){
+    out.write(o.toString(2).getBytes("UTF-8"));}
+   runOnUiThread(()->setStatus("Backup exported."));
+  }catch(Exception e){runOnUiThread(()->setStatus("Export failed: "+e.getMessage()));}}).start();}
+ void importBackup(Uri uri){new Thread(()->{try{
+   String text=new String(readAll(getContentResolver().openInputStream(uri)),"UTF-8");
+   JSONObject vals=new JSONObject(text).getJSONObject("prefs");
+   SharedPreferences.Editor ed=p.edit();
+   Iterator<String> keys=vals.keys();
+   while(keys.hasNext()){String k=keys.next();Object v=vals.get(k);
+    if(v instanceof Boolean)ed.putBoolean(k,(Boolean)v);
+    else if(v instanceof String)ed.putString(k,(String)v);
+    else if(v instanceof Number)ed.putLong(k,((Number)v).longValue());}
+   ed.apply();
+   runOnUiThread(()->{applyTheme();build();setStatus("Backup imported — settings restored.");});
+  }catch(Exception e){runOnUiThread(()->setStatus("Import failed: "+e.getMessage()));}}).start();}
+
+ // ---------- History ----------
+ void historyTab(){
+  LinearLayout c=card("Install history (last 100)");
+  String h=p.getString("history","");
+  if(h.trim().isEmpty())c.addView(tv("No installs yet.",14,MUT,false));
+  else for(String line:h.split("\n"))if(!line.trim().isEmpty())
+   c.addView(tv(historyLine(line),13,TEXT,false));
+  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+  Button cp=smallBtn("Copy history",false);cp.setOnClickListener(v->copyText("history",h));row.addView(cp);
+  Button clear=smallBtn("Clear history",false);
+  clear.setOnClickListener(v->{p.edit().remove("history").apply();build();});row.addView(clear);
+  c.addView(row);
+  LinearLayout a=card("About");
+  a.addView(tv("Sleek Installer "+VER+" • by Cali\nFormats: APK, APKS, APKM, XAPK, APK+, ZIP, OBB\n"
+   +"Engines: PackageInstaller session, Root pm; Shizuku/Dhizuku detection gated (APIs not bundled)\n"
+   +"Offline only — no INTERNET permission. Emulator-tested (buttons, split bundle, patched signature flow).\n"
+   +"UI organization inspired by InstallerX Revived + Universal Installer; code and art original, Sleekified Phantom Violet.",13,MUT,false));
+ }
+
+ String abiList(Job j){Set<String> out=new TreeSet<>();
+  for(Part part:j.parts){String n=part.name.toLowerCase(Locale.ROOT);
+   if(n.contains("arm64"))out.add("arm64-v8a");if(n.contains("armeabi"))out.add("armeabi-v7a");
+   if(n.contains("x86_64"))out.add("x86_64");else if(n.contains("x86"))out.add("x86");}
+  return out.isEmpty()?"universal":String.join(", ",out);}
+ String langList(Job j){Set<String> out=new TreeSet<>();
+  for(Part part:j.parts){String n=part.name.toLowerCase(Locale.ROOT);
+   if(n.startsWith("split_config.")&&n.length()>13){String cfg=n.substring(13).replace(".apk","");
+    if(cfg.length()==2)out.add(cfg);}}
+  return out.isEmpty()?"—":String.join(", ",out);}
+ int iconColor(Job j){try{if(j.icon==null)return ACC;
+   Bitmap b=Bitmap.createBitmap(24,24,Bitmap.Config.ARGB_8888);
+   Canvas cv=new Canvas(b);j.icon.setBounds(0,0,24,24);j.icon.draw(cv);
+   long r=0,g=0,bl=0;int n=0;
+   for(int y=0;y<24;y++)for(int x=0;x<24;x++){int px=b.getPixel(x,y);
+    if(Color.alpha(px)>128){r+=Color.red(px);g+=Color.green(px);bl+=Color.blue(px);n++;}}
+   if(n==0)return ACC;return Color.rgb((int)(r/n),(int)(g/n),(int)(bl/n));
+  }catch(Exception e){return ACC;}}
+ // ---------- Universal-style bottom-sheet install popup ----------
+ void showInstallPopup(Job j){showInstallPopup(j,false);}
+ void showInstallPopup(Job j,boolean autoStart){
+  // Single-sheet guard: same job already open / just dismissed = no second sheet.
+  String key=jobKey(j);long now=System.currentTimeMillis();
+  if(activeSheet!=null&&activeSheet.isShowing()){
+   if(activeSheetJob==j||key.equals(jobKey(activeSheetJob)))return;
+   if(sheetInstalling){setStatus("Finish the current install first.");toast("Finish the current install first");return;}
+   try{activeSheet.dismiss();}catch(Exception ignored){}}
+  // No silent debounce: a tap must always open the sheet or say why not.
+  lastSheetKey=key;lastSheetAt=now;
+  refreshInstalled(j);
+  Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+  activeSheet=d;activeSheetJob=j;sheetInstalling=false;
+  d.setOnDismissListener(x->{if(activeSheet==d){activeSheet=null;activeSheetJob=null;
+   sheetInstalling=false;installPhase=null;biometricOk=false;
+   sheetInstallBtn=null;sheetQueueBtn=null;sheetCancelBtn=null;
+   sheetDoneBtn=null;sheetOpenBtn=null;sheetProg=null;sheetState=null;}});
+  LinearLayout sheet=new LinearLayout(this);sheet.setOrientation(LinearLayout.VERTICAL);
+  GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+   new int[]{CARD,CARD2});
+  d.setCanceledOnTouchOutside(p.getBoolean("dismiss_cancels",true));
+  d.setCancelable(p.getBoolean("dismiss_cancels",true));
+  float r=dp(Math.max(corner(),24));bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
+  bg.setStroke(Math.max(1,dp(2)),p.getBoolean("colorful_dialog",true)?iconColor(j):ACC);sheet.setBackground(bg);
+  sheet.setPadding(dp(24),dp(14),dp(24),dp(20));
+  View handle=new View(this);handle.setBackground(glassBg(999));
+  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(dp(52),dp(5));
+  hlp.gravity=Gravity.CENTER_HORIZONTAL;hlp.setMargins(0,0,0,dp(8));
+  handle.setLayoutParams(hlp);sheet.addView(handle);
+  LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);
+  head.setGravity(Gravity.CENTER_VERTICAL);
+  ImageView iv=new ImageView(this);
+  if(j.icon!=null)iv.setImageDrawable(j.icon);else iv.setImageResource(android.R.drawable.sym_def_app_icon);
+  iv.setBackground(glassBg(20));iv.setPadding(dp(8),dp(8),dp(8),dp(8));
+  head.addView(iv,new LinearLayout.LayoutParams(dp(72),dp(72)));
+  LinearLayout ht=new LinearLayout(this);ht.setOrientation(LinearLayout.VERTICAL);ht.setPadding(dp(12),0,0,0);
+  TextView name=tv(j.label,20,TEXT,true);ht.addView(name);
+  TextView meta=tv(j.pkg,12,MUT,false);ht.addView(meta);
+  head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));
+  Button menuB=new Button(this);menuB.setText("⋮");menuB.setTextSize(20);menuB.setTextColor(TEXT);
+  menuB.setBackground(glassBg(999));menuB.setMinimumWidth(0);menuB.setMinWidth(0);menuB.setPadding(0,0,0,0);
+  menuB.setOnClickListener(v->showMenu(j.label,new String[]{
+   "Copy package name","Copy SHA-256","Copy all details","Share details",
+   "Save per-app profile","Add to blacklist","Details"},idx->{
+   if(idx==0)copyText("package",j.pkg);else if(idx==1)copyText("SHA-256",j.sha);
+   else if(idx==2)copyText("details",detailsText(j));
+   else if(idx==3){Intent sh=new Intent(Intent.ACTION_SEND);sh.setType("text/plain");
+    sh.putExtra(Intent.EXTRA_TEXT,detailsText(j));
+    try{startActivity(Intent.createChooser(sh,"Share package details"));}catch(Exception e){toast(e.getMessage());}}
+   else if(idx==4){p.edit().putString("profile_pkg_"+j.pkg,serializeOptions()).apply();toast("Per-app profile saved");}
+   else if(idx==5){String bl=p.getString("blacklist","");
+    if(!bl.contains(j.pkg))p.edit().putString("blacklist",bl.isEmpty()?j.pkg:bl+","+j.pkg).apply();
+    toast("Blacklisted "+j.pkg);}
+   else showDetails(j);}));
+  head.addView(menuB,new LinearLayout.LayoutParams(dp(48),dp(48)));sheet.addView(head);
+  String cmp=(kind(j)==3?"⚠ ":"✦ ")+kindLine(j);
+  if(j.xposed)cmp+="  •  Xposed/LSPosed module";
+  TextView cmpT=tv(cmp,14,kind(j)==3?WARN:kind(j)==1?OK:ACC,true);
+  cmpT.setBackground(glassBg(16));cmpT.setPadding(dp(14),dp(11),dp(14),dp(11));
+  LinearLayout.LayoutParams cmpLp=new LinearLayout.LayoutParams(-1,-2);
+  cmpLp.setMargins(0,dp(12),0,dp(4));cmpT.setLayoutParams(cmpLp);sheet.addView(cmpT);
+  if(kind(j)==1)sheet.addView(tv("Your data and settings stay — this replaces the installed copy with the newer version.",12,MUT,false));
+  else if(kind(j)==2)sheet.addView(tv("Same version as installed — reinstalling over it, data stays.",12,MUT,false));
+  iv.setOnClickListener(v->{if(p.getBoolean("icon_tap_copy",true))copyText("details",detailsText(j));});
+  iv.setOnLongClickListener(v->{haptic(v);menuB.performClick();return true;});
+  if(p.getBoolean("dialog_path",true)&&j.uri!=null)
+   sheet.addView(tv(j.uri.toString(),11,MUT,false));
+  if(p.getBoolean("dialog_initiator",false)){
+   String ref="";try{if(getReferrer()!=null)ref=getReferrer().toString();}catch(Exception e){}
+   sheet.addView(tv("Initiator: "+(ref.isEmpty()?"not reported by Android":ref),11,MUT,false));}
+  ScrollView sv=new ScrollView(this);sv.setFillViewport(true);
+  LinearLayout mid=new LinearLayout(this);mid.setOrientation(LinearLayout.VERTICAL);mid.setPadding(0,dp(4),0,dp(8));sv.addView(mid);
+  // metadata grid (Universal preview) — inside scroll, header stays compact
+  int obbCount=0;for(Part part:j.parts)if(part.obb)obbCount++;
+  boolean diffOnly=p.getBoolean("diff_only",false)&&j.installedCode>=0;
+  String[][] metaGrid=diffOnly
+   ?new String[][]{{"Version",j.installedVersion+" → "+j.version},
+     {"Parts",j.parts.size()+(obbCount>0?" ("+obbCount+" OBB)":"")+" • "+abiList(j)}}
+   :new String[][]{{"Version",j.installedCode>=0?j.installedVersion+" → "+j.version:j.version},
+     {"Size",fmtSize(j.totalSize)},
+     {"Installed",j.installedCode>=0?j.installedVersion+" ("+j.installedCode+")":"Not installed"},
+     {"Parts",j.parts.size()+(obbCount>0?" ("+obbCount+" OBB)":"")+" • "+abiList(j)}};
+  for(int rI=0;rI<metaGrid.length;rI+=2){
+   LinearLayout rowM=new LinearLayout(this);rowM.setOrientation(LinearLayout.HORIZONTAL);
+   for(int cI=rI;cI<Math.min(rI+2,metaGrid.length);cI++){
+    LinearLayout cell=new LinearLayout(this);cell.setOrientation(LinearLayout.VERTICAL);
+    cell.setBackground(glassBg(16));cell.setPadding(dp(14),dp(12),dp(14),dp(12));cell.setMinimumHeight(dp(64));
+    cell.addView(tv(metaGrid[cI][0],10,MUT,true));
+    TextView val=tv(metaGrid[cI][1],14,TEXT,true);val.setPadding(0,dp(2),0,0);cell.addView(val);
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+    lp.setMargins(cI%2==0?0:dp(6),dp(6),cI%2==0?dp(6):0,dp(6));cell.setLayoutParams(lp);rowM.addView(cell);}
+   mid.addView(rowM);}
+  // safety score bar
+  LinearLayout safe=new LinearLayout(this);safe.setOrientation(LinearLayout.VERTICAL);
+  safe.setPadding(0,dp(8),0,0);
+  safe.addView(tv("Safety score "+(100-j.risk)+"/100  •  risk "+j.risk+" — "+j.riskNotes,12,
+   j.risk>50?PINK:j.risk>20?WARN:OK,true));
+  ProgressBar spb=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+  spb.setMax(100);spb.setProgress(100-j.risk);
+  spb.setProgressTintList(android.content.res.ColorStateList.valueOf(j.risk>50?PINK:j.risk>20?WARN:OK));
+  safe.addView(spb);mid.addView(safe);
+  // warning banner
+  String warn=null;
+  if(j.sigMatch==0)warn="⚠ Signed by a different key than the installed copy — Android will refuse this as an update. Uninstall the old copy first (its data is lost) if you trust this file.";
+  else if(j.downgrade)warn="⚠ Downgrade: installed "+j.installedVersion+" is newer. Needs Root mode + Allow downgrade; Session installs will fail.";
+  else if(j.risk>=70)warn="⚠ High offline risk score ("+j.risk+"/100): "+j.riskNotes;
+  else if(kind(j)==1)warn=null;else if(kind(j)==2)warn="Same version already installed — reinstall keeps data.";
+  if(warn!=null){TextView w=tv(warn,12,j.sigMatch==0||j.risk>=70?PINK:WARN,true);
+   w.setBackground(glassBg(18));w.setPadding(dp(12),dp(9),dp(12),dp(9));
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+   lp.setMargins(0,dp(8),0,dp(2));w.setLayoutParams(lp);mid.addView(w);}
+  int danger=0;
+  for(String perm:j.perms){String shortP=perm.replace("android.permission.","");
+   if(shortP.matches(".*(CAMERA|RECORD_AUDIO|ACCESS_FINE_LOCATION|READ_CONTACTS|READ_SMS|SEND_SMS|READ_EXTERNAL|WRITE_EXTERNAL|MANAGE_EXTERNAL|SYSTEM_ALERT|REQUEST_INSTALL|BIND_ACCESSIBILITY|QUERY_ALL).*"))danger++;}
+  mid.addView(tv("Permissions: "+j.perms.length
+   +(danger>0?"  •  ⚠ "+danger+" sensitive — see Details":""),13,danger>0?WARN:MUT,danger>0));
+  // splits with All / None / Smart
+  LinearLayout splitHead=new LinearLayout(this);splitHead.setOrientation(LinearLayout.HORIZONTAL);
+  splitHead.setGravity(Gravity.CENTER_VERTICAL);
+  TextView splitTitle=tv("Split packages and parts",15,ACC,true);splitHead.addView(splitTitle,new LinearLayout.LayoutParams(0,-2,1));
+  splitHead.setPadding(0,dp(14),0,dp(4));
+  List<CheckBox> boxes=new ArrayList<>();
+  String[] selBtns={"All","Base only","Smart"};
+  for(String sb:selBtns){Button b=new Button(this);b.setText(sb);b.setAllCaps(false);b.setTextSize(11);
+   b.setTextColor(TEXT);b.setBackground(pillBg(sb.equals("Smart")));b.setPadding(dp(12),0,dp(12),0);b.setMinimumWidth(0);b.setMinWidth(0);b.setMinHeight(dp(36));b.setMinimumHeight(dp(36));
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(36));lp.setMargins(dp(4),0,0,0);
+   b.setLayoutParams(lp);
+   b.setOnClickListener(v->{for(Part part:j.parts)part.selected=!sb.equals("Base only")||part==basePart(j);
+    if(sb.equals("Smart")){boolean was=p.getBoolean("smart_splits",true);
+     p.edit().putBoolean("smart_splits",true).apply();smartSelect(j);
+     p.edit().putBoolean("smart_splits",was).apply();}
+    for(int i=0;i<boxes.size();i++)boxes.get(i).setChecked(j.parts.get(i).selected);});
+   splitHead.addView(b);}
+  mid.addView(splitHead);
+  Part sheetBase=basePart(j);
+  for(Part part:j.parts){CheckBox cb=new CheckBox(this);
+   boolean isBase=part==sheetBase;if(isBase)part.selected=true;
+   cb.setText((part.obb?"OBB ":"")+part.name+" ("+fmtSize(part.size)+")"+(isBase?"  •  base, required":""));
+   cb.setTextColor(TEXT);cb.setButtonTintList(android.content.res.ColorStateList.valueOf(ACC));
+   cb.setTextSize(13);cb.setMinHeight(dp(44));cb.setPadding(0,dp(4),0,dp(4));cb.setSingleLine(false);cb.setEllipsize(null);
+   cb.setChecked(part.selected);cb.setEnabled(!isBase);
+   cb.setOnCheckedChangeListener((v,chk)->part.selected=chk);boxes.add(cb);mid.addView(cb);}
+  if(p.getBoolean("smart_suggestions",true)){
+   LinearLayout sug=new LinearLayout(this);sug.setOrientation(LinearLayout.HORIZONTAL);
+   if(j.downgrade){Button sb=smallBtn("Enable downgrade + Root",true);
+    sb.setOnClickListener(v->{p.edit().putBoolean("downgrade",true)
+      .putString("mode","Root (Magisk/KernelSU/APatch)").apply();
+     toast("Downgrade + Root enabled");setStatus("Smart suggestion applied: downgrade + Root.");});
+    sug.addView(sb);}
+   if(j.sigMatch==0){Button sb=smallBtn("Uninstall old copy",true);
+    sb.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+j.pkg)));}
+     catch(Exception e){setStatus(e.getMessage());}});sug.addView(sb);}
+   if(j.risk>=70){Button sb=smallBtn("Review risk details",false);
+    sb.setOnClickListener(v->showDetails(j));sug.addView(sb);}
+   if(j.xposed){Button sb=smallBtn("Open LSPosed",false);
+    sb.setOnClickListener(v->{Intent li=getPackageManager().getLaunchIntentForPackage("org.lsposed.manager");
+     if(li!=null)startActivity(li);else toast("LSPosed manager not found");});sug.addView(sb);}
+   if(sug.getChildCount()>0){mid.addView(tv("Smart suggestions",14,ACC,true));mid.addView(sug);}}
+  Button attachObb=btn("Attach standalone expansion file (OBB)",false);
+  attachObb.setOnClickListener(v->{pendingObbJob=j;
+   Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);
+   i.setType("*/*");try{startActivityForResult(i,13);}catch(Exception e){setStatus(e.getMessage());}});
+  mid.addView(attachObb);
+  mid.addView(tv("Authorizer",14,ACC,true));
+  String[] modes={"Session (system)","Root (Magisk/KernelSU/APatch)","Shizuku (gated — API not bundled)"};
+  TextView authVal=tv(p.getString("mode",modes[0])+"  ›",14,TEXT,true);
+  authVal.setBackground(glassBg(999));authVal.setPadding(dp(16),dp(13),dp(16),dp(13));
+  authVal.setGravity(Gravity.CENTER_VERTICAL);
+  authVal.setOnClickListener(v->{String[] items=new String[modes.length];
+   for(int i=0;i<modes.length;i++)items[i]=(modes[i].equals(p.getString("mode",modes[0]))?"●  ":"○  ")+modes[i];
+   showMenu("Authorizer",items,idx->{p.edit().putString("mode",modes[idx]).apply();
+    authVal.setText(modes[idx]+"  ›");setStatus("Authorizer: "+modes[idx]);});});
+  mid.addView(authVal);
+  mid.addView(tv("Privileged options below need Root; Session asks Android to confirm.",11,MUT,false));
+  boolean extended=p.getBoolean("extended_menu",true);
+  if(extended)mid.addView(tv("Options (privileged ones need Root)",14,ACC,true));
+  LinearLayout opts=new LinearLayout(this);opts.setOrientation(LinearLayout.HORIZONTAL);
+  String[][] optDefs={{"Allow downgrade","downgrade"},{"Grant permissions","grant_perms"},{"Allow test-only app","allow_test"},{"Delete source file","delete_after"}};
+  for(String[] o:optDefs){ToggleButton tb=new ToggleButton(this);
+   tb.setTextOn(o[0]);tb.setTextOff(o[0]);tb.setText(o[0]);tb.setTextSize(11);tb.setAllCaps(false);
+   tb.setTextColor(TEXT);tb.setSingleLine(false);tb.setEllipsize(null);tb.setMinimumWidth(0);tb.setMinWidth(0);tb.setMinHeight(dp(44));tb.setPadding(dp(4),0,dp(4),0);tb.setChecked(p.getBoolean(o[1],false));
+   tb.setBackground(tb.isChecked()?pillBg(true):glassBg(999));
+   tb.setOnCheckedChangeListener((v,chk)->{p.edit().putBoolean(o[1],chk).apply();
+    tb.setBackground(chk?pillBg(true):glassBg(999));});
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+   lp.setMargins(dp(2),dp(4),dp(2),dp(4));tb.setLayoutParams(lp);opts.addView(tb);}
+  if(extended)mid.addView(opts);
+  // details expander
+  TextView details=tv("",12,MUT,false);details.setVisibility(View.GONE);details.setTextIsSelectable(true);
+  Button detBtn=btn("Details — permissions, signature, inspector",false);
+  detBtn.setOnClickListener(v->{boolean show=details.getVisibility()!=View.VISIBLE;
+   if(show)details.setText(detailsText(j));
+   details.setVisibility(show?View.VISIBLE:View.GONE);
+   detBtn.setText(show?"Hide details":"Details — permissions, signature, inspector");});
+  if(p.getBoolean("expand_details",false)){details.setText(detailsText(j));
+   details.setVisibility(View.VISIBLE);detBtn.setText("Hide details");}
+  if(extended){mid.addView(detBtn);mid.addView(details);}
+  Button perApp=btn("Save these options for "+j.pkg,false);
+  perApp.setOnClickListener(v->{p.edit().putString("profile_pkg_"+j.pkg,serializeOptions()).apply();
+   toast("Per-app profile saved");setStatus("Per-app profile saved for "+j.pkg);});
+  if(extended)mid.addView(perApp);
+  if(j.sigMatch==0){Button un=btn("Uninstall installed copy first",false);
+   un.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+j.pkg)));}
+    catch(Exception e){setStatus(e.getMessage());}});mid.addView(un);}
+  sheet.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
+  ProgressBar prog=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+  prog.setProgressTintList(android.content.res.ColorStateList.valueOf(ACC));
+  prog.setIndeterminate(true);prog.setVisibility(View.GONE);sheet.addView(prog);
+  TextView phaseT=tv("ready",11,ACC,false);phaseT.setPadding(0,dp(10),0,dp(2));sheet.addView(phaseT);
+  installPhase=t->{phaseT.setText(t);};
+  TextView state=tv("",13,MUT,true);state.setTextIsSelectable(true);state.setOnLongClickListener(v->{copyText("install result",state.getText().toString());return true;});
+  sheet.addView(state);
+  Button openBtn=btn("Open "+j.label,true);openBtn.setVisibility(View.GONE);
+  openBtn.setOnClickListener(v->{Intent li=getPackageManager().getLaunchIntentForPackage(j.pkg);
+   if(li!=null)startActivity(li);else toast("No launchable activity");});
+  sheet.addView(openBtn);
+  Button doneBtn=btn("Done",false);doneBtn.setVisibility(View.GONE);
+  doneBtn.setOnClickListener(v->d.dismiss());sheet.addView(doneBtn);
+  installPhase=t->{phaseT.setText(t);};
+  LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.HORIZONTAL);
+  actions.setPadding(0,dp(16),0,0);
+  Button cancel=new Button(this);cancel.setText("Cancel");cancel.setAllCaps(false);
+  cancel.setTextColor(TEXT);cancel.setBackground(pillBg(false));
+  Button queueB=new Button(this);queueB.setText("Queue");queueB.setAllCaps(false);
+  queueB.setTextColor(TEXT);queueB.setBackground(pillBg(false));
+  Button install=new Button(this);install.setText(verb(j));install.setAllCaps(false);
+  install.setTextColor(TEXT);install.setBackground(pillBg(true));
+  cancel.setBackground(pillState(false));queueB.setBackground(pillState(false));
+  install.setBackground(pillState(true));
+  cancel.setTextColor(btnTextState(false));queueB.setTextColor(btnTextState(false));
+  install.setTextColor(btnTextState(true));
+  sheetInstallBtn=install;sheetQueueBtn=queueB;sheetCancelBtn=cancel;
+  sheetDoneBtn=doneBtn;sheetOpenBtn=openBtn;sheetProg=prog;sheetState=state;
+  if(j.sigMatch==0)install.setText(verb(j)+" (uninstall old first)");
+  for(Button b:new Button[]{cancel,queueB,install}){b.setTypeface(poppins(true));b.setTextSize(15);b.setElevation(dp(4));
+   b.setMinimumWidth(0);b.setMinWidth(0);b.setPadding(dp(6),0,dp(6),0);
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(56),1);
+   lp.setMargins(dp(4),0,dp(4),0);b.setLayoutParams(lp);actions.addView(b);}
+  sheet.addView(actions);
+  cancel.setOnClickListener(v->d.dismiss());
+  queueB.setOnClickListener(v->{if(queueFind(j.uri,j.sha)==null){queue.add(j);saveQueueUris();}
+   setStatus("queued: "+j.label);d.dismiss();tab=1;build();});
+  install.setOnLongClickListener(v->{haptic(v);
+   if(!p.getBoolean("longpress_queue",true))return false;
+   if(queueFind(j.uri,j.sha)==null){queue.add(j);saveQueueUris();}
+   setStatus("queued: "+j.label);toast("queued "+j.label);d.dismiss();return true;});
+  install.setOnClickListener(v->{
+   if(sheetInstalling)return;
+   List<Part> sel0=selectedApks(j);
+   String err0=validate(j,sel0);
+   if(err0!=null){state.setText(err0);setStatus(err0);return;}
+   if(preflightGuidance(j)){state.setText(
+     "Not done yet — follow the guidance above, then tap "+verb(j)+" again.");return;}
+   if(p.getBoolean("biometric",false)&&!biometricOk){
+    android.app.KeyguardManager km=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+    if(km!=null&&km.isDeviceSecure()){
+     Intent ci=km.createConfirmDeviceCredentialIntent("Confirm install","Authenticate to install "+j.label);
+     if(ci!=null){try{startActivityForResult(ci,21);state.setText("Authenticate, then tap Install again.");return;}
+      catch(Exception e){}}}
+    biometricOk=true;}
+   List<Part> sel=sel0;
+   sheetInstalling=true;
+   install.setEnabled(false);queueB.setEnabled(false);cancel.setText("Close");
+   prog.setVisibility(View.VISIBLE);prog.setIndeterminate(true);
+   phase(verbIng(j).toLowerCase(Locale.ROOT)+" "+j.label+"…");state.setText(verbIng(j)+" "+j.label+"…");
+   doInstall(j,sel,state,prog,openBtn);});
+  applyPoppins(sheet);d.setContentView(sheet);
+  Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+   w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(0.62f);
+   WindowManager.LayoutParams lp=w.getAttributes();
+   lp.width=WindowManager.LayoutParams.MATCH_PARENT;
+   lp.height=(int)(getResources().getDisplayMetrics().heightPixels*0.88);lp.x=0;lp.y=0;
+   lp.gravity=Gravity.BOTTOM;w.setAttributes(lp);}
+  d.show();
+  if(autoStart)handler.postDelayed(()->{if(d.isShowing())install.performClick();},700);
+ }
+ // ---------- Universal: find packages / attach OBB / app action sheet ----------
+ void findPackages(){setStatus("Scanning Downloads for packages…");
+  new Thread(()->{List<String[]> found=new ArrayList<>();
+   try{Uri col=Build.VERSION.SDK_INT>=29?MediaStore.Downloads.EXTERNAL_CONTENT_URI
+     :MediaStore.Files.getContentUri("external");
+    String[] proj={MediaStore.MediaColumns._ID,MediaStore.MediaColumns.DISPLAY_NAME,MediaStore.MediaColumns.SIZE};
+    try(Cursor c=getContentResolver().query(col,proj,null,null,MediaStore.MediaColumns.DATE_MODIFIED+" DESC")){
+     if(c!=null)while(c.moveToNext()&&found.size()<40){
+      String name=c.getString(1);if(name==null)continue;
+      String ln=name.toLowerCase(Locale.ROOT);
+      if(!(ln.endsWith(".apk")||ln.endsWith(".apks")||ln.endsWith(".xapk")||ln.endsWith(".apkm")||ln.endsWith(".zip")))continue;
+      Uri u=ContentUris.withAppendedId(col,c.getLong(0));
+      found.add(new String[]{name+"  ("+fmtSize(c.getLong(2))+")",u.toString()});}}
+   }catch(Exception e){runOnUiThread(()->setStatus("Scan failed: "+e.getMessage()));return;}
+   runOnUiThread(()->{if(found.isEmpty()){
+     setStatus("No packages found in Downloads.");
+     new AlertDialog.Builder(this).setTitle("No packages found in Downloads")
+      .setMessage("Android only lets Sleek scan Downloads it can see. The file may be "
+       +"in another folder, or all-files access may be off.")
+      .setPositiveButton("Browse files",(d,w)->pickFiles(true))
+      .setNeutralButton("All-files access",(d,w)->requestAllFiles())
+      .setNegativeButton("Cancel",null).show();return;}
+    String[] names=new String[found.size()];
+    for(int i=0;i<found.size();i++)names[i]=found.get(i)[0];
+    showMenu("Found packages ("+found.size()+")",names,idx->addUri(Uri.parse(found.get(idx)[1]),true));});
+  }).start();}
+ void attachObb(Job j,Uri uri){setStatus("Attaching OBB…");
+  new Thread(()->{try{String name=displayName(uri);
+    if(!name.toLowerCase(Locale.ROOT).endsWith(".obb"))throw new Exception("Not an .obb file: "+name);
+    File dir=new File(getCacheDir(),"obb"+System.currentTimeMillis());dir.mkdirs();
+    File f=new File(dir,name);
+    try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(f)){
+     byte[] b=new byte[65536];int n;while((n=in.read(b))>0)out.write(b,0,n);}
+    Part part=new Part();part.name=name;part.file=f;part.size=f.length();part.obb=true;part.selected=true;
+    runOnUiThread(()->{j.parts.add(part);j.totalSize+=part.size;
+     setStatus("OBB attached: "+name+" ("+fmtSize(part.size)+")");
+     toast("OBB attached");
+     if(activeSheet!=null&&activeSheet.isShowing()){try{activeSheet.dismiss();}catch(Exception ignored){}
+      handler.postDelayed(()->showInstallPopup(j),350);}
+     else build();});
+   }catch(Exception e){runOnUiThread(()->setStatus("Attach OBB failed: "+e.getMessage()));}}).start();}
+ void rootAppAction(String label,String cmd){setStatus(label+"…");
+  new Thread(()->{try{String o=runSu(cmd);
+    runOnUiThread(()->{setStatus(label+": "+(o.trim().isEmpty()?"done":o.trim()));
+     recordHistory(label+" — "+o.trim());appCache=null;if(tab==2)build();});
+   }catch(Exception e){runOnUiThread(()->setStatus(label+" failed: "+e.getMessage()));}}).start();}
+ void shareApk(ApplicationInfo ai){setStatus("Preparing APK to share…");
+  new Thread(()->{try{File dir=new File(getCacheDir(),"share");dir.mkdirs();
+    File f=new File(dir,ai.packageName+".apk");
+    try(InputStream in=new FileInputStream(ai.sourceDir);OutputStream out=new FileOutputStream(f)){
+     byte[] b=new byte[65536];int n;while((n=in.read(b))>0)out.write(b,0,n);}
+    Uri u=Uri.parse("content://"+getPackageName()+".fileprovider/share/"+f.getName());
+    Intent sh=new Intent(Intent.ACTION_SEND);
+    sh.setType("application/vnd.android.package-archive");sh.putExtra(Intent.EXTRA_STREAM,u);
+    sh.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    runOnUiThread(()->{try{startActivity(Intent.createChooser(sh,"Share APK"));}
+     catch(Exception e){setStatus(e.getMessage());}});
+   }catch(Exception e){runOnUiThread(()->setStatus("Share failed: "+e.getMessage()));}}).start();}
+ void showAppSheet(ApplicationInfo ai,String label){
+  boolean enabled=ai.enabled;
+  showMenu(label,new String[]{"Open app","Details","Extract APK/APKS","Share APK","App info",
+   "Copy package name","Force stop (root)",enabled?"Disable (root)":"Enable (root)",
+   "Clear cache (root)","Uninstall"},idx->{
+   if(idx==0){Intent li=getPackageManager().getLaunchIntentForPackage(ai.packageName);
+    if(li!=null)startActivity(li);else toast("No launchable activity");}
+   else if(idx==1)showInstalledDetails(ai);
+   else if(idx==2)extractApp(ai);
+   else if(idx==3)shareApk(ai);
+   else if(idx==4){try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+ai.packageName)));}catch(Exception e){setStatus(e.getMessage());}}
+   else if(idx==5)copyText("package",ai.packageName);
+   else if(idx==6)rootAppAction("Force stop "+ai.packageName,"am force-stop "+shellQuote(ai.packageName));
+   else if(idx==7)rootAppAction((enabled?"Disable ":"Enable ")+ai.packageName,
+     enabled?"pm disable-user --user 0 "+shellQuote(ai.packageName):"pm enable "+shellQuote(ai.packageName));
+   else if(idx==8)rootAppAction("Clear cache "+ai.packageName,
+     Build.VERSION.SDK_INT>=34?"pm clear --cache-only "+shellQuote(ai.packageName)
+      :"rm -rf "+shellQuote("/data/data/"+ai.packageName+"/cache")+"/*");
+   else{try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+ai.packageName)));}
+    catch(Exception e){setStatus(e.getMessage());}}});}
+}

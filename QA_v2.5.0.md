@@ -1,0 +1,8 @@
+# Sleek Installer v2.5.0 QA
+- Broken root cause (theme): presets only changed BG/CARD/ACC; page, bar, selected tab, primary buttons, glass, install sheet, details sheet, switch track were hardcoded violet/black, so themes looked unchanged/broken. Corners/density/glass/floating-bar toggles were dead.
+- Fix: full preset engine — 8 presets Cali likes: Phantom Violet AMOLED (default), Nuage Serif Mono (pure black/white hairline, serif+mono lowercase), Grid Glass (violet glass, 20dp), Terminal (black/green mono lowercase), Text List, Neutral Dark, Midnight Blue, Ember Dark. Each drives bg/card/accent/primary/selected/muted/line/radius/font/lowercase. Legacy theme names migrate. Accent defaults to Preset; picking a preset resets accent so it can't fight the preset.
+- Picker: Settings → Look → theme presets 2-col tap grid (● = current), applies instantly everywhere incl. install sheet. Long-press customize cycles same list.
+- Wired dead controls: floating vs docked bottom bar (margins+radius), corners (preset radius base), glass on/off card fill.
+- Cleaned home: device/profile folded into storage card, Default-installer card removed (still on ready-card tap), order ready → storage/device → install → recent.
+- Install fix: session watchdog start captured before commit (fast receiver result was missed → 90s hang + installing-key stuck, retry blocked); timeout now releases the key.
+- Build: versionCode 250, installs over v2.4.0 same package/signing, apksigner v2+v3 verified, no INTERNET, 90,603 bytes, SHA256 5b29957b425bebd28a5094a641fdeba6a69fcff253a41a8c80472154ab12d948. Untested on Pixel.

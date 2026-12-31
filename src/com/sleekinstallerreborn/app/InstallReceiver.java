@@ -38,13 +38,19 @@ public class InstallReceiver extends BroadcastReceiver{
   }
   ed.apply();
   if(p.getBoolean("notifications",true)){
+   // Same channel, per-package id and fox icon as MainActivity's
+   // notifyResult, so the receiver + in-app result replace each
+   // other instead of double-notifying for one install.
    NotificationManager nm=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
-   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(new NotificationChannel("install","Install results",NotificationManager.IMPORTANCE_DEFAULT));
-   Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(c,"install"):new Notification.Builder(c);
+   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(new NotificationChannel("installs","Install results",NotificationManager.IMPORTANCE_DEFAULT));
+   Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(c,"installs"):new Notification.Builder(c);
    Intent open=new Intent(c,MainActivity.class);open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-   PendingIntent pi=PendingIntent.getActivity(c,0,open,PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=23?PendingIntent.FLAG_IMMUTABLE:0));
-   nm.notify(42,b.setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("Sleek Installer")
-    .setContentText(result).setAutoCancel(true).setContentIntent(pi).build());
+   int nid=MainActivity.notifyId(pkg);
+   PendingIntent pi=PendingIntent.getActivity(c,nid,open,PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=23?PendingIntent.FLAG_IMMUTABLE:0));
+   String title=(ok?"\u2713 Installed ":"\u2717 Install failed ")+(pkg==null?"":pkg);
+   nm.notify(nid,b.setSmallIcon(R.drawable.ic_stat_fox).setContentTitle(title)
+    .setContentText(result).setStyle(new Notification.BigTextStyle().bigText(result))
+    .setAutoCancel(true).setContentIntent(pi).build());
   }
  }
 }

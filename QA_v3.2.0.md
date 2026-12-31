@@ -20,6 +20,6 @@
 - APK 98,795 bytes, sha256 3e6bc7f06e071620cec1e876cc5dd6e6a190b168dd36b03fa29b38c7eb77d333
 
 ## Honest limits
-- Untested on Cali's Pixel (system installer reportedly already gone there — card should show none-found / Sleek-only).
+- Untested on User's Pixel (system installer reportedly already gone there — card should show none-found / Sleek-only).
 - Disabling system installer breaks Session confirmation + uninstall UI until restored; Root authorizer required while stopped.
 - "Always" default cannot be forced without system/LSPosed hooks; not faked.

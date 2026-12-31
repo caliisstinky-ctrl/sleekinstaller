@@ -1,5 +1,6 @@
 package com.sleekinstallerreborn.app;
-// Sleek Installer v3.5.0 — original code/art. Organization inspired by public
+// Sleek Installer v3.5.2 — original code/art. v3.5.2 adds direct ROM
+// zip updates (Resurrection Remix) + queue result/toast/notification fixes. Organization inspired by public
 // InstallerX Revived + Universal Installer feature lists; nothing copied.
 import android.app.*;import android.content.*;import android.content.pm.*;import android.database.Cursor;
 import android.graphics.*;import android.graphics.drawable.*;import android.net.Uri;import android.os.*;
@@ -8,7 +9,7 @@ import java.io.*;import java.util.*;import java.util.zip.*;import java.security.
 import org.json.*;
 
 public class MainActivity extends Activity{
- static final String VER="v3.5.0";
+ static final String VER="v3.5.2";
  static final String[] THEMES={"Sleek","Phantom Violet AMOLED","Nuage Serif Mono","Grid Glass","Terminal","Text List","Neutral Dark","Midnight Blue","Ember Dark"};
  SharedPreferences p; LinearLayout root,content; TextView status;
  Handler handler=new Handler(Looper.getMainLooper()); int hue=0,tab=0,subTab=0;
@@ -28,12 +29,15 @@ public class MainActivity extends Activity{
    if(uri!=null&&q.uri!=null&&q.uri.toString().equals(uri.toString()))return q;
    if(sha!=null&&!sha.isEmpty()&&sha.equals(q.sha))return q;}return null;}
  static class Part{String name;File file;long size;boolean selected=true,obb=false;
-  String splitName=null,pkg="",signer="";long versionCode=-1;}
+  String splitName=null,pkg="",signer="",versionName="";long versionCode=-1;}
  static class Job{Uri uri;String name="",pkg="?",label="?",version="?";List<Part> parts=new ArrayList<>();
   int targetSdk=0,minSdk=0;long versionCode=0,totalSize=0;String[] perms=new String[0];
   String sha="",signerSha="",installedVersion="",riskNotes="",inspect="",manifestStrings="";
   long installedCode=-1;int risk=0,sigMatch=-1;boolean debuggable=false,testOnly=false,downgrade=false,xposed=false;
-  Drawable icon;File sourceFile;}
+  Drawable icon;File sourceFile;
+  RomUpdate.Info rom=null; // non-null = ROM/update zip, never queued
+  String lastResult="";int lastOk=-1;long lastAt=0; // per-item queue result
+ }
  List<Job> queue=new ArrayList<>();
  List<ApplicationInfo> appCache=null; String appFilter=""; boolean showSystemApps=false;
  int BG=0xFF000000,BG2=0xFF120A24,CARD=0xFF1A0B26,CARD2=0xFF0D0618,ACC=0xFFA86BFF,
@@ -51,18 +55,29 @@ public class MainActivity extends Activity{
    t.setTypeface(poppins(bold));}
   if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;
    for(int i=0;i<g.getChildCount();i++)applyPoppins(g.getChildAt(i));}}
- // Install kind: 0 new, 1 update, 2 reinstall (same), 3 downgrade
- int kind(Job j){if(j.installedCode<0)return 0;
-  if(j.versionCode>j.installedCode)return 1;
-  if(j.versionCode<j.installedCode)return 3;return 2;}
+ // Install kind: 0 new, 1 update, 2 reinstall (same), 3 downgrade.
+ // Pure logic in VersionCompare: code decides when codes differ;
+ // equal code falls back to the version name (name-only bumps are
+ // Updates, not Reinstalls). Identical name+code stays Reinstall.
+ int kind(Job j){return VersionCompare.kind(j.versionCode,j.version,
+  j.installedCode,j.installedVersion);}
  String verb(Job j){return new String[]{"Install","Update","Reinstall","Downgrade"}[kind(j)];}
  String verbIng(Job j){return new String[]{"Installing","Updating","Reinstalling","Downgrading"}[kind(j)];}
  String verbDone(Job j){return new String[]{"Installed","Updated","Reinstalled","Downgraded"}[kind(j)];}
+ // The single transition line (sheet banner / queue card). Nothing
+ // else in the sheet repeats it: no same-version warning, metadata
+ // grid shows the new version only.
  String kindLine(Job j){int k=kind(j);
-  if(k==0)return "New install  •  "+j.version+" ("+j.versionCode+")";
-  String d=k==1?"newer":k==3?"older":"same version";
-  return verb(j)+"  •  "+j.installedVersion+" ("+j.installedCode+")  →  "
-   +j.version+" ("+j.versionCode+")  •  "+d;}
+  if(k==0)return "New install  •  "+j.version
+   +" ("+VersionCompare.fmtCode(j.versionCode)+")";
+  if(j.versionCode==j.installedCode&&k!=2) // name-only change
+   return verb(j)+"  •  "+j.installedVersion+"  →  "+j.version
+    +"  •  same version code ("+VersionCompare.fmtCode(j.versionCode)+")";
+  if(k==2)return "Reinstall  •  "+j.version
+   +" ("+VersionCompare.fmtCode(j.versionCode)+")  •  already installed";
+  return verb(j)+"  •  "+j.installedVersion
+   +" ("+VersionCompare.fmtCode(j.installedCode)+")  →  "+j.version
+   +" ("+VersionCompare.fmtCode(j.versionCode)+")";}
 
  protected void onCreate(Bundle b){super.onCreate(b);p=getSharedPreferences("sir",0);applyTheme();build();
   if(Build.VERSION.SDK_INT>=33)try{requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},1);}catch(Exception e){}
@@ -72,8 +87,13 @@ public class MainActivity extends Activity{
   // after uninstalling the old copy, a patched APK must stop warning
   // about a signature mismatch that no longer exists.
   boolean changed=false;
-  for(Job j:new ArrayList<>(queue)){int oldSig=j.sigMatch;long oldCode=j.installedCode;
-   refreshInstalled(j);if(j.sigMatch!=oldSig||j.installedCode!=oldCode)changed=true;}
+  List<Job> watched=new ArrayList<>(queue);
+  if(activeSheetJob!=null&&!watched.contains(activeSheetJob))watched.add(activeSheetJob);
+  for(Job j:watched){int oldSig=j.sigMatch;long oldCode=j.installedCode;
+   String oldVer=j.installedVersion;
+   refreshInstalled(j);
+   if(j.sigMatch!=oldSig||j.installedCode!=oldCode
+      ||!oldVer.equals(j.installedVersion))changed=true;}
   if(changed&&activeSheetJob!=null&&activeSheet!=null&&activeSheet.isShowing()&&!sheetInstalling){
    Job j=activeSheetJob;try{activeSheet.dismiss();}catch(Exception ignored){}
    handler.postDelayed(()->showInstallPopup(j),350);}
@@ -316,7 +336,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   String storageLine="";
   try{android.os.StatFs fs=new android.os.StatFs(Environment.getDataDirectory().getPath());
    storageLine="  •  "+fmtSize(fs.getAvailableBytes())+" free";}catch(Exception ignored){}
-  ht.addView(tv(p.getString("mode","Session (system)")+"  •  "+queue.size()+" queued"+storageLine,13,MUT,false));
+  ht.addView(tv(p.getString("mode","Session (system)")+storageLine,13,MUT,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));
   head.addView(tv("●",14,can?OK:WARN,true));c.addView(head);
   LinearLayout stats=new LinearLayout(this);stats.setOrientation(LinearLayout.HORIZONTAL);
@@ -325,7 +345,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   String[][] st={{"Queued",queue.size()+""},{"History",histN+""},
    {"Permission",can?"Allowed":"Needed"}};
   for(int i=0;i<st.length;i++){LinearLayout cell=new LinearLayout(this);
-   cell.setOrientation(LinearLayout.VERTICAL);cell.setBackground(glassBg(16));
+   cell.setOrientation(LinearLayout.VERTICAL);cell.setBackground(glassBg(20));
    cell.setPadding(dp(14),dp(12),dp(14),dp(12));cell.setMinimumHeight(dp(64));
    cell.addView(tv(st[i][0],10,MUT,true));
    TextView vv=tv(st[i][1],15,i==2&&!can?WARN:TEXT,true);vv.setPadding(0,dp(2),0,0);cell.addView(vv);
@@ -345,8 +365,14 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   pk.addView(prow);
   if(!queue.isEmpty()){Button b3=btn("Open queue ("+queue.size()+")",false);
    b3.setOnClickListener(v->{tab=1;build();});pk.addView(b3);}
-  pk.addView(tv("Patched apps (Morphe and similar) install as-is — Sleek never modifies or re-signs your file. If the original app is still installed, Android needs it uninstalled first; Sleek will tell you.",12,MUT,false));
-  pk.addView(tv("Or open a package from any file manager / browser and choose Sleek Installer → Always.",12,MUT,false));
+  pk.addView(tv("Patched apps install as-is — Sleek never modifies or re-signs your file; if the original is installed, Sleek will tell you to uninstall it first. Or open a package from any file manager and choose Sleek Installer → Always.",12,MUT,false));
+  LinearLayout romCard=card("Update system — ROM zip");
+  romCard.addView(tv("Open a Resurrection Remix (or other) ROM .zip and update this phone directly from it. Sleek checks the device, build date and zip type first — a wrong-device zip is blocked. Current build: "
+   +Build.DISPLAY+" • Android "+Build.VERSION.RELEASE+" • "+Build.DEVICE
+   +(slotSuffix().isEmpty()?"":" • slot "+slotSuffix()),13,MUT,false));
+  Button romBtn=btn("Browse ROM zip — Resurrection Remix update",true);
+  romBtn.setOnClickListener(v->pickFiles(true));romCard.addView(romBtn);
+  romCard.addView(tv("A/B payload zips update the inactive slot in the background (root, update_engine) and only reboot when you say so. Recovery zips are staged for recovery. ROM zips never join the APK queue.",12,MUT,false));
   LinearLayout r=card("Recent");
   String h=p.getString("history","");
   if(h.isEmpty())r.addView(tv("Nothing yet. Installs and failures land here.",13,MUT,false));
@@ -362,11 +388,29 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   c.addView(tv(queue.isEmpty()?"No packages queued. Batch picking supported — installs run one at a time, in order."
    :queue.size()+" packages queued. Batch install runs sequentially and waits for each result.",14,MUT,false));
   Button pick=btn("Pick packages",true);pick.setOnClickListener(v->pickFiles());c.addView(pick);
-  if(queue.size()>1){Button all=btn(batchRunning?"Batch running…":"Install all queued ("+queue.size()+")",true);
+  if(!queue.isEmpty()){int[] kc=new int[4];for(Job j:queue){refreshInstalled(j);kc[kind(j)]++;}
+   String[] kn={"new","updates","reinstalls","downgrades"};List<String> ks=new ArrayList<>();
+   for(int i=0;i<4;i++)if(kc[i]>0)ks.add(kc[i]+" "+kn[i]);
+   c.addView(tv(String.join("  •  ",ks),13,ACC,true));}
+  if(queue.size()>=1){Button all=btn(batchRunning?"Batch running…":"Install all queued ("+queue.size()+")",true);
    all.setEnabled(!batchRunning);all.setOnClickListener(v->batchInstall());c.addView(all);}
-  if(!queue.isEmpty()){Button clear=btn("Clear queue",false);
-   clear.setOnClickListener(v->{for(Job q:new ArrayList<>(queue))deleteJobCache(q);
-    queue.clear();saveQueueUris();build();setStatus("Queue cleared.");});c.addView(clear);}
+  if(!queue.isEmpty()){LinearLayout qr=new LinearLayout(this);qr.setOrientation(LinearLayout.HORIZONTAL);
+   Button dedupe=smallBtn("Remove duplicates",false);
+   dedupe.setOnClickListener(v->{Set<String> seen2=new HashSet<>();int removed=0;
+    for(Job q:new ArrayList<>(queue))if(!seen2.add(q.pkg+"|"+q.versionCode)){
+     queue.remove(q);deleteJobCache(q);removed++;}
+    saveQueueUris();build();setStatus(removed>0?"Removed "+removed+" duplicates.":"No duplicates in queue.");});
+   qr.addView(dedupe);
+   Button clear=smallBtn("Clear queue",false);
+   Runnable doClear=()->{for(Job q:new ArrayList<>(queue))deleteJobCache(q);
+    queue.clear();saveQueueUris();build();setStatus("Queue cleared.");};
+   clear.setOnClickListener(v->{if(p.getBoolean("queue_confirm_clear",true))
+     new AlertDialog.Builder(this).setTitle("Clear queue?")
+      .setMessage("Remove all "+queue.size()+" queued packages? Files on disk are not deleted.")
+      .setPositiveButton("Clear",(d2,w2)->doClear.run())
+      .setNegativeButton("Cancel",null).show();
+    else doClear.run();});
+   qr.addView(clear);c.addView(qr);}
   Set<String> seen=new HashSet<>();
   for(Job j:new ArrayList<>(queue)){
    boolean dup=!seen.add(j.pkg);
@@ -380,10 +424,15 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
       if(!bl.contains(j.pkg))p.edit().putString("blacklist",bl.isEmpty()?j.pkg:bl+","+j.pkg).apply();
       setStatus("Blacklisted "+j.pkg);}
      else{queue.remove(j);saveQueueUris();deleteJobCache(j);build();}});return true;});
-   jc.addView(tv(j.name+"\n"+j.pkg+" • "+fmtSize(j.totalSize)
-    +"\n"+kindLine(j)
-    +(j.sigMatch==0?"\n⚠ Different signature than installed copy — uninstall the old copy first (normal for patched apps)":""),13,MUT,false));
+   jc.addView(tv(j.pkg+"  •  "+fmtSize(j.totalSize)
+    +(j.name.equals(j.label)?"":"  •  "+j.name),13,MUT,false));
+   int qk=kind(j);
+   jc.addView(tv((qk==3?"⚠ ":"✦ ")+kindLine(j),13,
+    qk==3?WARN:qk==1?OK:ACC,true));
+   if(j.sigMatch==0)jc.addView(tv("⚠ Different signature than installed copy — uninstall the old copy first (normal for patched apps)",13,PINK,true));
    if(j.risk>20)jc.addView(tv("Offline risk "+j.risk+"/100 — "+j.riskNotes,13,j.risk>50?PINK:WARN,true));
+   if(!j.lastResult.isEmpty())jc.addView(tv(j.lastResult,13,
+    j.lastOk==1?OK:j.lastOk==0?PINK:MUT,true));
    jc.addView(tv("Parts (tap to toggle):",13,ACC,true));
    Part baseP=basePart(j);
    for(Part part:j.parts){CheckBox cb=new CheckBox(this);
@@ -394,9 +443,16 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
     cb.setEnabled(!isBase);
     cb.setOnCheckedChangeListener((v,chk)->part.selected=chk);jc.addView(cb);}
    LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+   Button up=smallBtn("↑",false);up.setEnabled(queue.indexOf(j)>0);
+   up.setOnClickListener(v->{int i=queue.indexOf(j);if(i>0){queue.remove(i);queue.add(i-1,j);
+    saveQueueUris();build();}});row.addView(up);
+   Button dn=smallBtn("↓",false);dn.setEnabled(queue.indexOf(j)<queue.size()-1);
+   dn.setOnClickListener(v->{int i=queue.indexOf(j);if(i>=0&&i<queue.size()-1){
+    queue.remove(i);queue.add(i+1,j);saveQueueUris();build();}});row.addView(dn);
    Button det=smallBtn("Details",false);det.setOnClickListener(v->showDetails(j));row.addView(det);
    Button rem=smallBtn("Remove",false);rem.setOnClickListener(v->{queue.remove(j);saveQueueUris();deleteJobCache(j);build();});row.addView(rem);
-   Button ins=smallBtn(p.getBoolean("confirm_install",true)?"Review & "+verb(j).toLowerCase(Locale.ROOT):verb(j),true);
+   Button ins=smallBtn(j.lastOk==0?"Retry — "+verb(j).toLowerCase(Locale.ROOT)
+    :p.getBoolean("confirm_install",true)?"Review & "+verb(j).toLowerCase(Locale.ROOT):verb(j),true);
    ins.setOnClickListener(v->requestInstall(j,false));row.addView(ins);
    jc.addView(row);
   }
@@ -469,6 +525,9 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
     runOnUiThread(()->{boolean wantSheet;
      synchronized(analyzing){analyzing.remove(key);
       wantSheet=Boolean.TRUE.equals(analyzingWantSheet.remove(key));}
+     if(j.rom!=null){ // ROM/update zip: own sheet, never queued
+      setStatus("ROM zip: "+j.label+" — review the update sheet before anything is flashed.");
+      showRomSheet(j);return;}
      Job dup=queueFind(uri,j.sha);
      if(dup!=null&&dup.sha.equals(j.sha)){deleteJobCache(j);
       if(!quietRestore)setStatus("already queued: "+dup.label);
@@ -563,7 +622,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    File pf=new File(path);
    if(pf.canRead()){hashCopy(pf,src,md,buf);if(src.length()>0)return;}
   }
-  // Root copy (Cali runs Root authorizer): resolved path first,
+  // Root copy (User runs Root authorizer): resolved path first,
   // then exact name in Download dirs, newest first.
   StringBuilder cmd=new StringBuilder();
   if(path!=null)cmd.append("cp ").append(shellQuote(path)).append(" ")
@@ -608,11 +667,42 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    if(in.read(magic)==4)isZip=magic[0]=='P'&&magic[1]=='K';}
   if(!isZip)throw new Exception("Not an APK/archive (no ZIP signature)");
   boolean hasManifest=false,hasNestedApk=false,bundleMarker=false;
+  List<String> entryNames=new ArrayList<>();
+  String romMeta=null,romProps=null,romScript=null,romBuildProp=null;
   try(ZipFile z=new ZipFile(src)){Enumeration<? extends ZipEntry> en=z.entries();
-   while(en.hasMoreElements()){String en2=en.nextElement().getName();String el=en2.toLowerCase(Locale.ROOT);
+   while(en.hasMoreElements()){ZipEntry ze=en.nextElement();
+    String en2=ze.getName();String el=en2.toLowerCase(Locale.ROOT);
+    if(entryNames.size()<30000)entryNames.add(en2);
     if(en2.equals("AndroidManifest.xml"))hasManifest=true;
     if(el.endsWith(".apk"))hasNestedApk=true;
-    if(el.equals("toc.pb")||el.equals("info.json")||el.equals("manifest.json"))bundleMarker=true;}}
+    if(el.equals("toc.pb")||el.equals("info.json")||el.equals("manifest.json"))bundleMarker=true;
+    // Small text entries that identify a ROM zip (capped reads).
+    try{
+     if(el.equals("payload_properties.txt")&&romProps==null)
+      romProps=new String(readN(z.getInputStream(ze),65536),"UTF-8");
+     else if(el.equals("meta-inf/com/android/metadata")&&romMeta==null)
+      romMeta=new String(readN(z.getInputStream(ze),65536),"UTF-8");
+     else if(el.equals("meta-inf/com/google/android/updater-script")&&romScript==null)
+      romScript=new String(readN(z.getInputStream(ze),262144),"UTF-8");
+     else if(romBuildProp==null&&(el.equals("system/build.prop")
+        ||el.equals("build.prop")||el.equals("system/system/build.prop")
+        ||el.equals("vendor/build.prop")||el.equals("product/build.prop")))
+      romBuildProp=new String(readN(z.getInputStream(ze),262144),"UTF-8");
+    }catch(Exception ignored){}}}
+  // ROM/update zip? (payload.bin A/B OTA, recovery ROM, fastboot images)
+  // Magisk modules and GApps zips classify NOT_ROM in RomUpdate and keep
+  // flowing through the package path below, untouched.
+  RomUpdate.Info rom=RomUpdate.analyze(j.name,entryNames,
+   romMeta,romBuildProp,romScript,romProps);
+  if(rom.kind!=RomUpdate.NOT_ROM){
+   j.rom=rom;j.totalSize=src.length();
+   j.label=!rom.romName.isEmpty()?rom.romName
+    :j.name.replaceAll("(?i)\\.zip$","");
+   j.version=!rom.display.isEmpty()?rom.display
+    :!rom.version.isEmpty()?rom.version
+    :!rom.android.isEmpty()?"Android "+rom.android:"?";
+   j.pkg="rom:"+String.join(",",rom.devices);
+   return j;}
   // A patched single APK may embed .apk assets — root manifest wins unless
   // this is really a bundle. Never drop the outer APK, never modify bytes.
   if(hasManifest&&!(bundleMarker&&hasNestedApk)){Part part=new Part();part.name=j.name.replaceAll("\\.1$","");part.file=src;part.size=src.length();j.parts.add(part);}
@@ -639,14 +729,29 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   scan(j);return j;
  }
  Part basePart(Job j){
-  for(Part part:j.parts)if(!part.obb&&part.splitName==null&&!part.pkg.isEmpty())return part;
-  Part best=null;
-  for(Part part:j.parts){if(part.obb)continue;String n=part.name.toLowerCase(Locale.ROOT);
-   if(n.equals("base.apk")||n.endsWith("_base.apk")||n.endsWith(".base.apk"))return part;}
-  for(Part part:j.parts){if(part.obb)continue;String n=part.name.toLowerCase(Locale.ROOT);
-   if(configToken(n)!=null)continue;
-   if(best==null||part.size>best.size)best=part;}
-  if(best==null)for(Part part:j.parts)if(!part.obb&&(best==null||part.size>best.size))best=part;
+  // A config split whose archive info failed to parse has splitName
+  // null and used to win "first base candidate", feeding the sheet a
+  // split's versionCode. Rank instead: parsed package matching the
+  // bundle majority, no splitName, not a config split, base.apk name,
+  // then largest.
+  Map<String,Integer> pkgCount=new HashMap<>();
+  for(Part part:j.parts)if(!part.obb&&!part.pkg.isEmpty())
+   pkgCount.merge(part.pkg,1,Integer::sum);
+  String majority="";int majorityN=0;
+  for(Map.Entry<String,Integer> e:pkgCount.entrySet())
+   if(e.getValue()>majorityN){majorityN=e.getValue();majority=e.getKey();}
+  Part best=null;long bestScore=-1;
+  for(Part part:j.parts){if(part.obb)continue;
+   String n=part.name.toLowerCase(Locale.ROOT);
+   long score=0;
+   if(!part.pkg.isEmpty()&&part.pkg.equals(majority))score+=400;
+   else if(!part.pkg.isEmpty())score+=100;
+   if(part.splitName==null)score+=200;
+   if(configToken(n)==null)score+=200; else score-=300;
+   if(n.equals("base.apk")||n.endsWith("_base.apk")||n.endsWith(".base.apk"))score+=150;
+   if(part.versionCode>0)score+=50;
+   score=score*1000000000L+Math.min(part.size,999999999L);
+   if(score>bestScore){bestScore=score;best=part;}}
   return best;}
  void readPartInfos(Job j){
   for(Part part:j.parts){if(part.obb)continue;
@@ -654,6 +759,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
      part.file.getAbsolutePath(),pmFlags());
     if(pi==null)continue;
     part.pkg=pi.packageName==null?"":pi.packageName;
+    part.versionName=pi.versionName==null?"":pi.versionName;
     part.versionCode=Build.VERSION.SDK_INT>=28?pi.getLongVersionCode():pi.versionCode;
     part.signer=signerDigest(pi);
     if(pi.applicationInfo!=null)try{Object sn=pi.applicationInfo.getClass()
@@ -731,7 +837,12 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   }catch(Exception e){return "";}}
  void readPackageInfo(Job j,Part base){
   PackageInfo pi=getPackageManager().getPackageArchiveInfo(base.file.getAbsolutePath(),pmFlags());
-  if(pi==null){j.label=j.name;return;}
+  if(pi==null){ // archive re-parse failed: keep what readPartInfos got
+   j.label=j.name;
+   if(!base.pkg.isEmpty()){j.pkg=base.pkg;j.versionCode=base.versionCode;
+    j.version=base.versionName.isEmpty()?"?":base.versionName;
+    j.signerSha=base.signer;refreshInstalled(j);}
+   return;}
   j.pkg=pi.packageName;j.version=pi.versionName==null?"?":pi.versionName;
   j.versionCode=Build.VERSION.SDK_INT>=28?pi.getLongVersionCode():pi.versionCode;
   if(pi.applicationInfo!=null){ApplicationInfo ai=pi.applicationInfo;
@@ -760,7 +871,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   try{PackageInfo cur=getPackageManager().getPackageInfo(j.pkg,pmFlags());
    j.installedVersion=cur.versionName==null?"?":cur.versionName;
    j.installedCode=Build.VERSION.SDK_INT>=28?cur.getLongVersionCode():cur.versionCode;
-   j.downgrade=j.versionCode<j.installedCode;
+   j.downgrade=VersionCompare.codeDowngrade(j.versionCode,j.installedCode);
    String curSigner=signerDigest(cur);
    j.sigMatch=(!curSigner.isEmpty()&&!j.signerSha.isEmpty())
      ?(curSigner.equals(j.signerSha)?1:0):-1;
@@ -843,19 +954,22 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   if(j.testOnly){r+=10;notes.add("test-only build");}
   if(j.sigMatch==0){r+=35;notes.add("signature mismatch vs installed");}
   if(j.downgrade){r+=10;notes.add("downgrade");}
+  else if(kind(j)==3){r+=5;notes.add("older version name, same code");}
   if(j.targetSdk>0&&j.targetSdk<26){r+=15;notes.add("very old target SDK");}
   if(j.signerSha.isEmpty()){r+=10;notes.add("signer not readable");}
   j.risk=Math.min(100,r);
   j.riskNotes=notes.isEmpty()?"no high-risk signals (offline heuristic, not antivirus)"
    :String.join(", ",notes)+" (offline heuristic)";}
- String detailsText(Job j){StringBuilder s=new StringBuilder();
-  s.append(j.label).append(" ").append(j.version).append(" (").append(j.versionCode).append(")\n");
+ String detailsText(Job j){refreshInstalled(j);StringBuilder s=new StringBuilder();
+  s.append(j.label).append(" ").append(j.version).append(" (")
+   .append(VersionCompare.fmtCode(j.versionCode)).append(")\n");
   s.append("Package: ").append(j.pkg).append("\nFile: ").append(j.name)
    .append("\nSize: ").append(fmtSize(j.totalSize)).append(" • parts: ").append(j.parts.size())
    .append("\nmin SDK ").append(j.minSdk).append(" • target SDK ").append(j.targetSdk)
    .append("\nDebuggable: ").append(j.debuggable).append(" • test-only: ").append(j.testOnly).append("\n");
-  s.append(j.installedCode>=0?("Installed: "+j.installedVersion+" ("+j.installedCode+")"
-    +(j.downgrade?" — DOWNGRADE":" — update/reinstall")+"\n"):"Not installed\n");
+  s.append(j.installedCode>=0?("Installed: "+j.installedVersion+" ("
+    +VersionCompare.fmtCode(j.installedCode)+") — "+kindLine(j)+"\n")
+    :"Not installed\n");
   s.append("Signature compared with installed copy: ").append(j.sigMatch==1?"match":j.sigMatch==0?"MISMATCH":"not applicable").append("\n");
   s.append("Signer SHA-256: ").append(j.signerSha.isEmpty()?"unreadable":j.signerSha).append("\n");
   s.append("Package SHA-256: ").append(j.sha).append("\n");
@@ -887,7 +1001,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   d.show();}
 
  // ---------- Install engines ----------
- String validate(Job j,List<Part> sel){
+ String validate(Job j,List<Part> sel){refreshInstalled(j);
   if(sel.isEmpty())return "Select at least one APK part.";
   Part base=basePart(j);
   if(base!=null&&!sel.contains(base))
@@ -900,8 +1014,9 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
      +" but the base is "+j.pkg+". Nothing was installed or modified.";
    if(base!=null&&part!=base&&part.versionCode>0&&base.versionCode>0
       &&part.versionCode!=base.versionCode)
-    return "Split version mismatch: "+part.name+" is version code "+part.versionCode
-     +" but the base is "+base.versionCode+". Use splits from the same bundle.";
+    return "Split version mismatch: "+part.name+" is version code "
+     +VersionCompare.fmtCode(part.versionCode)+" but the base is "
+     +VersionCompare.fmtCode(base.versionCode)+". Use splits from the same bundle.";
    if(base!=null&&part!=base&&!part.signer.isEmpty()&&!base.signer.isEmpty()
       &&!part.signer.equals(base.signer))
     return "Split signature mismatch: "+part.name+" is signed with a different key "
@@ -983,10 +1098,13 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   return false;}
  void sheetTerminal(boolean ok,String msg){
   sheetInstalling=false;biometricOk=false;
+  if(activeSheetJob!=null&&msg!=null)markResult(activeSheetJob,ok,msg);
+  if(ok&&activeSheetJob!=null&&p.getBoolean("queue_remove_success",true)
+    &&queue.remove(activeSheetJob))saveQueueUris();
   if(sheetState!=null&&msg!=null)sheetState.setText(msg);
   if(sheetProg!=null)sheetProg.setVisibility(View.GONE);
   if(sheetInstallBtn!=null){sheetInstallBtn.setEnabled(true);
-   sheetInstallBtn.setText(ok?(activeSheetJob!=null?verb(activeSheetJob)+" again":"Install again"):"Retry");}
+   sheetInstallBtn.setText(ok?"Install again":"Retry");}
   if(sheetQueueBtn!=null)sheetQueueBtn.setEnabled(true);
   if(sheetCancelBtn!=null)sheetCancelBtn.setText("Close");
   if(sheetDoneBtn!=null)sheetDoneBtn.setVisibility(View.VISIBLE);
@@ -994,7 +1112,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
  void requestInstall(Job j,boolean auto){
   refreshInstalled(j);
   String err=validate(j,selectedApks(j));
-  if(err!=null){setStatus(err);
+  if(err!=null){setStatus(err);markResult(j,false,"✗ "+err);
+   toast("Can't install "+j.label+" yet — stays in queue");
    new AlertDialog.Builder(this).setTitle("Can't install yet").setMessage(err)
     .setPositiveButton("OK",null).show();return;}
   if(!auto&&p.getBoolean("confirm_install",true))showInstallPopup(j);
@@ -1004,11 +1123,12 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   String mode0=p.getString("mode","Session (system)");
   if(!mode0.startsWith("Root")&&!getPackageManager().canRequestPackageInstalls()){
    String msg="Allow Sleek Installer to install unknown apps first — opening that setting now. Then tap Install again.";
-   setStatus(msg);sheetTerminal(false,msg);
+   setStatus(msg);markResult(j,false,"✗ "+msg);toast(msg);sheetTerminal(false,msg);
    try{startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}catch(Exception e){}
    return;}
   String ik=jobKey(j);synchronized(installingKeys){
-   if(!installingKeys.add(ik)){sheetTerminal(false,
+   if(!installingKeys.add(ik)){toast("Already installing "+j.label);
+     sheetTerminal(false,
      "Already installing "+j.label+" — wait for that result, then retry.");return;}}
   phase("preparing "+j.label+"…");
   String mode=p.getString("mode","Session (system)");
@@ -1023,12 +1143,14 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
     if(ok||!p.getBoolean("smart_auth",true))synchronized(installingKeys){installingKeys.remove(ik);}
     if(ok){runOnUiThread(()->{setStatus("Root install "+j.label+": "+out.trim());
       sheetTerminal(true,"✓ "+verbDone(j)+" "+j.label+" "+j.version);
-      notifyResult(verbDone(j)+" "+j.label,j.pkg+" "+j.version);refreshInstalled(j);});}
+      finishJob(j,true,"✓ "+verbDone(j)+" "+j.label+" "+j.version);
+      refreshInstalled(j);});}
     else if(fatalInstallError(out)||!p.getBoolean("smart_auth",true)){
      // Same failure would repeat in Session — explain once, clearly.
      String help=installErrorHelp(out.trim());
      runOnUiThread(()->{setStatus("Install failed: "+help);
-      sheetTerminal(false,"✗ "+help);});}
+      sheetTerminal(false,"✗ "+help);
+      finishJob(j,false,"✗ Install failed: "+j.label+" — "+help);});}
     else{ // Smart authorization: Root failed — fall back to system session
      runOnUiThread(()->{setStatus("Root failed ("+out.trim()+") — falling back to system session for "+j.label);
       if(state!=null)state.setText("Root failed: "+out.trim()+"\nFalling back to system session — confirm in Android's dialog…");});
@@ -1037,7 +1159,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
  void sessionInstallAsync(Job j,List<Part> sel,TextView state,ProgressBar prog,Button openBtn){
   if(sysInstallerDisabled()){
    String msg="System installer is stopped, so Session confirmation can't show. Switch Authorizer to Root, or Restore system in Settings \u2192 Authorizer \u2192 Default installer.";
-   setStatus(msg);sheetTerminal(false,msg);
+   setStatus(msg);markResult(j,false,"✗ "+msg);toast(msg);sheetTerminal(false,msg);
    synchronized(installingKeys){installingKeys.remove(jobKey(j));}return;}
   new Thread(()->{long start=System.currentTimeMillis()-1000;try{sessionCommit(j,sel,state,prog);
     runOnUiThread(()->{setStatus("Session committed for "+j.label+" — confirm in the system dialog if shown.");
@@ -1049,21 +1171,23 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
       boolean ok=p.getBoolean("last_session_ok",false);
       String rmsg=p.getString("last_session_msg","");
       synchronized(installingKeys){installingKeys.remove(jobKey(j));}
-      phase(ok?verbDone(j).toLowerCase(Locale.ROOT)+" ✓":"failed ✗");notifyResult(ok?verbDone(j)+" "+j.label:"Install failed: "+j.label,ok?j.pkg+" "+j.version:installErrorHelp(rmsg));
+      phase(ok?verbDone(j).toLowerCase(Locale.ROOT)+" ✓":"failed ✗");
       String doneMsg=ok?"✓ "+verbDone(j)+" "+j.label+" "+j.version:null;
       runOnUiThread(()->{refreshInstalled(j);
        sheetTerminal(ok,ok?doneMsg:"✗ "+installErrorHelp(rmsg));
+       finishJob(j,ok,ok?doneMsg:"✗ Install failed: "+j.label+" — "+installErrorHelp(rmsg));
        setStatus(ok?doneMsg.substring(2):"Install failed: "+installErrorHelp(rmsg));});
       if(ok)handleObb(j,false);
       return;}
      Thread.sleep(1000);}
     synchronized(installingKeys){installingKeys.remove(jobKey(j));}
-    runOnUiThread(()->sheetTerminal(false,
-     "Still waiting on Android after 90s — check the system dialog / History. Retry is unlocked."));
+    runOnUiThread(()->{String m="Still waiting on Android after 90s — check the system dialog / History. Retry is unlocked.";
+     sheetTerminal(false,m);markResult(j,false,"✗ "+m);toast(m);});
    }catch(Exception e){synchronized(installingKeys){installingKeys.remove(jobKey(j));}
     phase("failed ✗ "+e.getMessage());
     runOnUiThread(()->{setStatus("session install failed: "+e.getMessage());
-     sheetTerminal(false,"✗ "+installErrorHelp(e.getMessage()));});}}).start();}
+     sheetTerminal(false,"✗ "+installErrorHelp(e.getMessage()));
+     finishJob(j,false,"✗ Install failed: "+j.label+" — "+installErrorHelp(e.getMessage()));});}}).start();}
  void sessionCommit(Job j,List<Part> sel,TextView state,ProgressBar prog)throws Exception{
   PackageInstaller pi=getPackageManager().getPackageInstaller();
   PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -1257,15 +1381,45 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   try{boolean ok=DocumentsContract.deleteDocument(getContentResolver(),j.uri);
    runOnUiThread(()->setStatus("Delete-after-install: "+(ok?"source deleted":"provider refused delete (common for file-manager shares)")));
   }catch(Exception e){runOnUiThread(()->setStatus("Delete-after-install refused: "+e.getMessage()));}}
- void notifyResult(String title,String body){if(!p.getBoolean("notifications",true))return;
+ static int notifyId(String pkg){
+  return 4200+(pkg==null?0:(pkg.hashCode()&0x3FFF));}
+ void notifyResult(String pkg,String title,String body){
+  if(!p.getBoolean("notifications",true))return;
   try{NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
    if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(
     new NotificationChannel("installs","Install results",NotificationManager.IMPORTANCE_DEFAULT));
    Notification.Builder nb=Build.VERSION.SDK_INT>=26
     ?new Notification.Builder(this,"installs"):new Notification.Builder(this);
-   nb.setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(title)
-    .setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body)).setAutoCancel(true);
-   nm.notify((int)(System.currentTimeMillis()%100000),nb.build());}catch(Exception e){}}
+   Intent open=new Intent(this,MainActivity.class);
+   open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+   PendingIntent pi=PendingIntent.getActivity(this,notifyId(pkg),open,
+    PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=23?PendingIntent.FLAG_IMMUTABLE:0));
+   nb.setSmallIcon(R.drawable.ic_stat_fox).setContentTitle(title)
+    .setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body))
+    .setAutoCancel(true).setContentIntent(pi);
+   nm.notify(notifyId(pkg),nb.build());}catch(Exception e){}}
+ // Per-item queue result: the queue card shows it, Retry appears on
+ // failure. markResult only records; finishJob is the full terminal
+ // path for a real install attempt (toast + notification + auto-remove
+ // on success when that setting is on — it is by default; failure
+ // always stays in the queue for retry).
+ void markResult(Job j,boolean ok,String msg){
+  j.lastOk=ok?1:0;j.lastResult=msg;j.lastAt=System.currentTimeMillis();}
+ void finishJob(Job j,boolean ok,String msg){
+  Runnable r=()->{markResult(j,ok,msg);
+   boolean removed=false;
+   if(ok&&p.getBoolean("queue_remove_success",true)&&queue.remove(j)){
+    saveQueueUris();removed=true;}
+   String toastMsg=msg+(ok?(removed?" — removed from queue":"")
+     :" — stays in queue, tap Retry");
+   if(ok)toast(toastMsg);
+   else Toast.makeText(this,toastMsg,Toast.LENGTH_LONG).show();
+   notifyResult(j.pkg,msg,j.pkg+" "+j.version
+    +(ok?(removed?"\nRemoved from queue.":"")
+        :"\nStill in the queue — open Sleek Installer to retry."));
+   if(tab==1||tab==0)buildKeepScroll();};
+  if(Looper.myLooper()==Looper.getMainLooper())r.run();
+  else runOnUiThread(r);}
  void recordHistory(String s){if(!p.getBoolean("history_enabled",true))return;
   String h=p.getString("history","");
   String[] lines=(System.currentTimeMillis()+"|"+s+"\n"+h).split("\n");
@@ -1274,18 +1428,28 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   p.edit().putString("history",sb.toString()).apply();}
  void batchInstall(){if(batchRunning)return;batchRunning=true;build();
   List<Job> jobs=new ArrayList<>(queue);
-  new Thread(()->{int ok=0,fail=0;try{
-   for(Job j:jobs){List<Part> sel=selectedApks(j);String err=validate(j,sel);
-    if(err!=null){fail++;runOnUiThread(()->setStatus("Batch skip "+j.label+": "+err));continue;}
+  new Thread(()->{int ok=0,fail=0;List<Job> doneJobs=new ArrayList<>(),failedJobs=new ArrayList<>();try{
+   for(int pass=0;pass<2;pass++){
+   List<Job> runJobs=pass==0?jobs:new ArrayList<>(failedJobs);
+   if(pass==1){if(!p.getBoolean("queue_retry",false)||failedJobs.isEmpty())break;
+    failedJobs.clear();fail=0;
+    runOnUiThread(()->setStatus("Batch retrying failures once…"));}
+   for(Job j:runJobs){List<Part> sel=selectedApks(j);String err=validate(j,sel);
+    if(err!=null){fail++;failedJobs.add(j);
+     runOnUiThread(()->setStatus("Batch skip "+j.label+": "+err));
+     finishJob(j,false,"✗ Skipped "+j.label+": "+err);continue;}
     refreshInstalled(j);
-    if(j.sigMatch==0){fail++;runOnUiThread(()->setStatus(
-      "Batch skip "+j.label+": different signature — uninstall old copy first."));continue;}
+    if(j.sigMatch==0){fail++;failedJobs.add(j);runOnUiThread(()->setStatus(
+      "Batch skip "+j.label+": different signature — uninstall old copy first."));
+     finishJob(j,false,"✗ Skipped "+j.label+": different signature — uninstall the old copy first, then Retry.");continue;}
     runOnUiThread(()->setStatus("Batch: installing "+j.label+"…"));
     String mode=p.getString("mode","Session (system)");
     String rootOut=mode.startsWith("Root")?rootInstallSync(j,sel):"";
     if(mode.startsWith("Root")&&rootOut.toLowerCase(Locale.ROOT).contains("success")
-       &&!rootOut.toLowerCase(Locale.ROOT).contains("failure"))ok++;
-    else if(mode.startsWith("Root")&&!p.getBoolean("smart_auth",true))fail++;
+       &&!rootOut.toLowerCase(Locale.ROOT).contains("failure")){ok++;doneJobs.add(j);
+     finishJob(j,true,"✓ "+verbDone(j)+" "+j.label+" "+j.version);}
+    else if(mode.startsWith("Root")&&!p.getBoolean("smart_auth",true)){fail++;failedJobs.add(j);
+     finishJob(j,false,"✗ Install failed: "+j.label+" — "+installErrorHelp(rootOut.trim()));}
     else{ // Session, or Root failed -> system-session fallback
      if(mode.startsWith("Root"))runOnUiThread(()->setStatus("Batch: root failed for "+j.label+" — falling back to system session"));
      long start=System.currentTimeMillis();
@@ -1293,13 +1457,24 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
       boolean done=false;
       while(System.currentTimeMillis()-start<180000){
        if(p.getLong("last_session_time",0)>start&&j.pkg.equals(p.getString("last_session_pkg",""))){
-        if(p.getBoolean("last_session_ok",false)){ok++;handleObb(j,false);}else fail++;
+        if(p.getBoolean("last_session_ok",false)){ok++;doneJobs.add(j);handleObb(j,false);
+         finishJob(j,true,"✓ "+verbDone(j)+" "+j.label+" "+j.version);}
+        else{fail++;failedJobs.add(j);
+         finishJob(j,false,"✗ Install failed: "+j.label+" — "
+          +installErrorHelp(p.getString("last_session_msg","")));}
         done=true;break;}
        Thread.sleep(1000);}
-      if(!done){fail++;runOnUiThread(()->setStatus("Batch: timed out waiting for "+j.label+" — moving on."));}
-     }catch(Exception e){fail++;runOnUiThread(()->setStatus("Batch failed "+j.label+": "+e.getMessage()));}}}
+      if(!done){fail++;failedJobs.add(j);runOnUiThread(()->setStatus("Batch: timed out waiting for "+j.label+" — moving on."));
+       finishJob(j,false,"✗ Timed out waiting for Android: "+j.label);}
+     }catch(Exception e){fail++;failedJobs.add(j);runOnUiThread(()->setStatus("Batch failed "+j.label+": "+e.getMessage()));
+      finishJob(j,false,"✗ Install failed: "+j.label+" — "+e.getMessage());}}}}
+   if(p.getBoolean("queue_remove_success",true))
+    runOnUiThread(()->{queue.removeAll(doneJobs);saveQueueUris();});
    final int fok=ok,ffail=fail;
-   runOnUiThread(()->{batchRunning=false;setStatus("Batch done: "+fok+" installed, "+ffail+" failed/skipped.");build();});
+   runOnUiThread(()->{batchRunning=false;
+    String m="Batch done: "+fok+" installed, "+ffail+" failed/skipped"
+     +(ffail>0?" — failures stay in the queue with Retry.":"");
+    setStatus(m);toast(m);build();});
    }catch(Exception e){runOnUiThread(()->{batchRunning=false;setStatus("Batch stopped: "+e.getMessage());build();});}
    finally{batchRunning=false;}
   }).start();}
@@ -1522,8 +1697,12 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   {"Block high-risk","3","block risk score"},
   {"Block signature mismatch","3","signature mismatch signer"},
   {"Blacklist","3","blacklist block package"},
-  {"Installer profiles","4","profile save restore named"},
-  {"Backup & restore","4","backup export import json"}};
+  {"Remove from queue after success","4","queue remove success cleanup"},
+  {"Confirm before clearing queue","4","queue clear confirm"},
+  {"Retry failed batch items once","4","queue batch retry failed"},
+  {"Installer profiles","5","profile save restore named"},
+  {"Backup & restore","5","backup export import json"},
+  {"Reset all settings","5","reset defaults clear settings"}};
  // ---------- Default installer (v3.2) ----------
  // Research: Android has NO RoleManager "installer" role and no public API
  // to force a third-party APK handler default. Preferred-activity ("Always")
@@ -1689,10 +1868,10 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    if(q.isEmpty())return;int shown=0;
    for(String[] e:SET_INDEX){if(!(e[0].toLowerCase(Locale.ROOT).contains(q)||e[2].contains(q)))continue;
     if(++shown>8)break;final int dest=Integer.parseInt(e[1]);
-    TextView r=tv("›  "+e[0]+"   ·   "+new String[]{"Authorizer","Install options","Appearance","Safety","Profiles"}[dest],14,TEXT,false);
+    TextView r=tv("›  "+e[0]+"   ·   "+new String[]{"Authorizer","Install options","Appearance","Safety","Queue","Profiles"}[dest],14,TEXT,false);
     r.setPadding(dp(14),dp(13),dp(14),dp(13));r.setBackground(glassBg(14));
     LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,0,0,dp(8));r.setLayoutParams(lp);
-    r.setOnClickListener(v->{subTab=dest;build();setStatus(e[0]+" — in "+new String[]{"Authorizer","Install options","Appearance","Safety","Profiles"}[dest]);});
+    r.setOnClickListener(v->{subTab=dest;build();setStatus(e[0]+" — in "+new String[]{"Authorizer","Install options","Appearance","Safety","Queue","Profiles"}[dest]);});
     results.addView(r);}
    if(shown==0)results.addView(tv("No match — try root, theme, blacklist, profile.",12,MUT,false));};
   setSearch.addTextChangedListener(new android.text.TextWatcher(){
@@ -1705,7 +1884,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   LinearLayout subs=new LinearLayout(this);subs.setOrientation(LinearLayout.HORIZONTAL);hsv.addView(subs);
   LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(-1,-2);hlp.setMargins(0,dp(4),0,dp(12));
   hsv.setLayoutParams(hlp);content.addView(hsv);
-  String[] names={"Authorizer","Install options","Appearance","Safety","Profiles"};
+  String[] names={"Authorizer","Install options","Appearance","Safety","Queue","Profiles"};
   for(int i=0;i<names.length;i++){final int idx=i;Button b=smallBtn(names[i],subTab==i);
    {LinearLayout.LayoutParams blp2=new LinearLayout.LayoutParams(-2,-2);blp2.setMargins(0,0,dp(8),0);b.setLayoutParams(blp2);}
    b.setOnClickListener(v->{subTab=idx;build();});subs.addView(b);}
@@ -1714,7 +1893,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    section(a,"Authorizer","Privilege backend for installs. Profile authorizer follows this unless overridden.");
    choice(a,"Install mode / authorizer","mode",
     new String[]{"Session (system)","Root (Magisk/KernelSU/APatch)","Shizuku (gated — API not bundled)"},"Session (system)","Session confirms each install; Root is silent; Shizuku is detected-only, never faked.");
-   a.addView(tv("Session: Android confirms each install; privileged flags below are ignored by the system. Root: silent pm install / install-create+write+commit for splits (falls back to Session on failure). Shizuku: detected only in "+VER+" — falls back to Session, never fakes silent install.",12,MUT,false));
+   a.addView(tv("Root falls back to Session on failure. Shizuku is detected only in "+VER+" — never fakes a silent install.",12,MUT,false));
    section(a,"Install flow",null);
    toggle(a,"Auto-install after picking","auto_install",false,"Skips confirm popup; Session may still show the system dialog.");
    toggle(a,"Confirm before install","confirm_install",true,"Bottom-sheet details popup before installing.");
@@ -1851,6 +2030,16 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    Button save=btn("Save blacklist",false);
    save.setOnClickListener(v->{p.edit().putString("blacklist",bl.getText().toString()).apply();
     setStatus("Blacklist saved.");});b.addView(save);
+  }else if(subTab==4){
+   LinearLayout q=card("Queue");
+   section(q,"Batch behaviour","How the package queue runs and cleans up after itself.");
+   toggle(q,"Remove from queue after success","queue_remove_success",true,"Finished packages leave the queue; failures stay for retry.");
+   toggle(q,"Confirm before clearing queue","queue_confirm_clear",true,"Ask before Clear queue deletes every queued package.");
+   toggle(q,"Retry failed batch items once","queue_retry",false,"Batch install retries each failure one extra time.");
+   toggle(q,"Restore queue on launch","restore_queue",true,"Re-analyzes picked files you granted access to.");
+   toggle(q,"Long-press Install queues it","longpress_queue",true,"Queue instead of installing now, from the install sheet.");
+   q.addView(tv("Queue now: "+queue.size()+" packages. Order is top to bottom — use ↑ ↓ on each queue card to reorder.",13,MUT,false));
+   Button goQ=btn("Open queue",true);goQ.setOnClickListener(v->{tab=1;build();});q.addView(goQ);
   }else profilesTab();
  }
  String serializeOptions(){StringBuilder sb=new StringBuilder();
@@ -1903,6 +2092,14 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/json");
    i.putExtra(Intent.EXTRA_TITLE,"sleek-installer-backup.json");
    try{startActivityForResult(i,11);}catch(Exception e){setStatus(e.getMessage());}});bk.addView(exp);
+  Button reset=btn("Reset all settings to defaults",false);
+  reset.setOnClickListener(v->new AlertDialog.Builder(this)
+   .setTitle("Reset all settings?")
+   .setMessage("Theme, authorizer, flags, profiles, blacklist and history return to defaults. Queued files stay.")
+   .setPositiveButton("Reset",(d2,w2)->{String qu=p.getString("queue_uris","");
+     p.edit().clear().putString("queue_uris",qu).apply();applyTheme();tab=3;subTab=0;build();
+     setStatus("Settings reset to defaults.");})
+   .setNegativeButton("Cancel",null).show());bk.addView(reset);
   Button imp=btn("Import backup",false);
   imp.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
    i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");
@@ -1941,16 +2138,17 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   if(h.trim().isEmpty())c.addView(tv("No installs yet.",14,MUT,false));
   else for(String line:h.split("\n"))if(!line.trim().isEmpty())
    c.addView(tv(historyLine(line),13,TEXT,false));
-  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
-  Button cp=smallBtn("Copy history",false);cp.setOnClickListener(v->copyText("history",h));row.addView(cp);
-  Button clear=smallBtn("Clear history",false);
-  clear.setOnClickListener(v->{p.edit().remove("history").apply();build();});row.addView(clear);
-  c.addView(row);
+  if(!h.trim().isEmpty()){LinearLayout row=new LinearLayout(this);
+   row.setOrientation(LinearLayout.HORIZONTAL);
+   Button cp=smallBtn("Copy history",false);cp.setOnClickListener(v->copyText("history",h));row.addView(cp);
+   Button clear=smallBtn("Clear history",false);
+   clear.setOnClickListener(v->{p.edit().remove("history").apply();build();});row.addView(clear);
+   c.addView(row);}
   LinearLayout a=card("About");
   a.addView(tv("Sleek Installer "+VER+" • by Cali\nFormats: APK, APKS, APKM, XAPK, APK+, ZIP, OBB\n"
    +"Engines: PackageInstaller session, Root pm; Shizuku/Dhizuku detection gated (APIs not bundled)\n"
-   +"Offline only — no INTERNET permission. Emulator-tested (buttons, split bundle, patched signature flow).\n"
-   +"UI organization inspired by InstallerX Revived + Universal Installer; code and art original, Sleekified Phantom Violet.",13,MUT,false));
+   +"Offline only — no INTERNET permission.\n"
+   +"UI organization inspired by InstallerX Revived + Universal Installer; code and art original.",13,MUT,false));
  }
 
  String abiList(Job j){Set<String> out=new TreeSet<>();
@@ -2033,12 +2231,15 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   cmpT.setBackground(glassBg(16));cmpT.setPadding(dp(14),dp(11),dp(14),dp(11));
   LinearLayout.LayoutParams cmpLp=new LinearLayout.LayoutParams(-1,-2);
   cmpLp.setMargins(0,dp(12),0,dp(4));cmpT.setLayoutParams(cmpLp);sheet.addView(cmpT);
-  if(kind(j)==1)sheet.addView(tv("Your data and settings stay — this replaces the installed copy with the newer version.",12,MUT,false));
-  else if(kind(j)==2)sheet.addView(tv("Same version as installed — reinstalling over it, data stays.",12,MUT,false));
+  if(kind(j)==1||kind(j)==2)
+   sheet.addView(tv("Your data and settings stay.",12,MUT,false));
+  else if(kind(j)==3&&!j.downgrade)
+   sheet.addView(tv("Older version name, same version code — Android allows this, data stays.",12,MUT,false));
   iv.setOnClickListener(v->{if(p.getBoolean("icon_tap_copy",true))copyText("details",detailsText(j));});
   iv.setOnLongClickListener(v->{haptic(v);menuB.performClick();return true;});
-  if(p.getBoolean("dialog_path",true)&&j.uri!=null)
-   sheet.addView(tv(j.uri.toString(),11,MUT,false));
+  if(p.getBoolean("dialog_path",true)&&j.uri!=null&&!j.name.isEmpty()
+     &&!j.name.equals(j.label))
+   sheet.addView(tv(j.name,11,MUT,false));
   if(p.getBoolean("dialog_initiator",false)){
    String ref="";try{if(getReferrer()!=null)ref=getReferrer().toString();}catch(Exception e){}
    sheet.addView(tv("Initiator: "+(ref.isEmpty()?"not reported by Android":ref),11,MUT,false));}
@@ -2048,17 +2249,17 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   int obbCount=0;for(Part part:j.parts)if(part.obb)obbCount++;
   boolean diffOnly=p.getBoolean("diff_only",false)&&j.installedCode>=0;
   String[][] metaGrid=diffOnly
-   ?new String[][]{{"Version",j.installedVersion+" → "+j.version},
+   ?new String[][]{{"Version",j.version+" ("+VersionCompare.fmtCode(j.versionCode)+")"},
      {"Parts",j.parts.size()+(obbCount>0?" ("+obbCount+" OBB)":"")+" • "+abiList(j)}}
-   :new String[][]{{"Version",j.installedCode>=0?j.installedVersion+" → "+j.version:j.version},
+   :new String[][]{{"Version",j.version+" ("+VersionCompare.fmtCode(j.versionCode)+")"},
      {"Size",fmtSize(j.totalSize)},
-     {"Installed",j.installedCode>=0?j.installedVersion+" ("+j.installedCode+")":"Not installed"},
+     {"Minimum / target SDK",(j.minSdk>0?j.minSdk+"":"?")+" / "+(j.targetSdk>0?j.targetSdk+"":"?")},
      {"Parts",j.parts.size()+(obbCount>0?" ("+obbCount+" OBB)":"")+" • "+abiList(j)}};
   for(int rI=0;rI<metaGrid.length;rI+=2){
    LinearLayout rowM=new LinearLayout(this);rowM.setOrientation(LinearLayout.HORIZONTAL);
    for(int cI=rI;cI<Math.min(rI+2,metaGrid.length);cI++){
     LinearLayout cell=new LinearLayout(this);cell.setOrientation(LinearLayout.VERTICAL);
-    cell.setBackground(glassBg(16));cell.setPadding(dp(14),dp(12),dp(14),dp(12));cell.setMinimumHeight(dp(64));
+    cell.setBackground(glassBg(20));cell.setPadding(dp(14),dp(12),dp(14),dp(12));cell.setMinimumHeight(dp(64));
     cell.addView(tv(metaGrid[cI][0],10,MUT,true));
     TextView val=tv(metaGrid[cI][1],14,TEXT,true);val.setPadding(0,dp(2),0,0);cell.addView(val);
     LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
@@ -2078,7 +2279,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   if(j.sigMatch==0)warn="⚠ Signed by a different key than the installed copy — Android will refuse this as an update. Uninstall the old copy first (its data is lost) if you trust this file.";
   else if(j.downgrade)warn="⚠ Downgrade: installed "+j.installedVersion+" is newer. Needs Root mode + Allow downgrade; Session installs will fail.";
   else if(j.risk>=70)warn="⚠ High offline risk score ("+j.risk+"/100): "+j.riskNotes;
-  else if(kind(j)==1)warn=null;else if(kind(j)==2)warn="Same version already installed — reinstall keeps data.";
+  // Same-version / name-only changes are not warnings — the banner
+  // and data note already said it once.
   if(warn!=null){TextView w=tv(warn,12,j.sigMatch==0||j.risk>=70?PINK:WARN,true);
    w.setBackground(glassBg(18));w.setPadding(dp(12),dp(9),dp(12),dp(9));
    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
@@ -2135,7 +2337,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);
    i.setType("*/*");try{startActivityForResult(i,13);}catch(Exception e){setStatus(e.getMessage());}});
   mid.addView(attachObb);
-  mid.addView(tv("Authorizer",14,ACC,true));
+  TextView authTitle=tv("Authorizer",14,ACC,true);
+  authTitle.setPadding(0,dp(16),0,dp(6));mid.addView(authTitle);
   String[] modes={"Session (system)","Root (Magisk/KernelSU/APatch)","Shizuku (gated — API not bundled)"};
   TextView authVal=tv(p.getString("mode",modes[0])+"  ›",14,TEXT,true);
   authVal.setBackground(glassBg(999));authVal.setPadding(dp(16),dp(13),dp(16),dp(13));
@@ -2147,7 +2350,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   mid.addView(authVal);
   mid.addView(tv("Privileged options below need Root; Session asks Android to confirm.",11,MUT,false));
   boolean extended=p.getBoolean("extended_menu",true);
-  if(extended)mid.addView(tv("Options (privileged ones need Root)",14,ACC,true));
+  if(extended){TextView optTitle=tv("Options (privileged ones need Root)",14,ACC,true);
+   optTitle.setPadding(0,dp(16),0,dp(2));mid.addView(optTitle);}
   LinearLayout opts=new LinearLayout(this);opts.setOrientation(LinearLayout.HORIZONTAL);
   String[][] optDefs={{"Allow downgrade","downgrade"},{"Grant permissions","grant_perms"},{"Allow test-only app","allow_test"},{"Delete source file","delete_after"}};
   for(String[] o:optDefs){ToggleButton tb=new ToggleButton(this);
@@ -2180,8 +2384,8 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   ProgressBar prog=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
   prog.setProgressTintList(android.content.res.ColorStateList.valueOf(ACC));
   prog.setIndeterminate(true);prog.setVisibility(View.GONE);sheet.addView(prog);
-  TextView phaseT=tv("ready",11,ACC,false);phaseT.setPadding(0,dp(10),0,dp(2));sheet.addView(phaseT);
-  installPhase=t->{phaseT.setText(t);};
+  TextView phaseT=tv("",11,ACC,false);phaseT.setPadding(0,dp(10),0,dp(2));
+  phaseT.setVisibility(View.GONE);sheet.addView(phaseT);
   TextView state=tv("",13,MUT,true);state.setTextIsSelectable(true);state.setOnLongClickListener(v->{copyText("install result",state.getText().toString());return true;});
   sheet.addView(state);
   Button openBtn=btn("Open "+j.label,true);openBtn.setVisibility(View.GONE);
@@ -2190,7 +2394,7 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   sheet.addView(openBtn);
   Button doneBtn=btn("Done",false);doneBtn.setVisibility(View.GONE);
   doneBtn.setOnClickListener(v->d.dismiss());sheet.addView(doneBtn);
-  installPhase=t->{phaseT.setText(t);};
+  installPhase=t->{phaseT.setVisibility(View.VISIBLE);phaseT.setText(t);};
   LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.HORIZONTAL);
   actions.setPadding(0,dp(16),0,0);
   Button cancel=new Button(this);cancel.setText("Cancel");cancel.setAllCaps(false);
@@ -2248,6 +2452,623 @@ GradientDrawable cardBg(){GradientDrawable g=new GradientDrawable(GradientDrawab
   d.show();
   if(autoStart)handler.postDelayed(()->{if(d.isShowing())install.performClick();},700);
  }
+ // ---------- ROM / system update (v3.5.2) ----------
+ // Opening a Resurrection Remix (or other) ROM zip lands here, never in
+ // the APK queue. Routes, honestly labeled:
+ //  - A/B payload zip: stage the zip to /data/ota_package (the directory
+ //    update_engine is allowed to read) and drive update_engine_client
+ //    --update --follow with the payload offset/size inside the zip and
+ //    the payload_properties headers. Writes the INACTIVE slot only;
+ //    reboot is a separate confirmed step, never automatic. This is the
+ //    same engine recovery sideload uses; proven mechanism, but not yet
+ //    proven on User's exact RR build — the log shows everything.
+ //  - Recovery zip: stage to Download/SleekROM, write an
+ //    OpenRecoveryScript if TWRP is detected, then confirmed reboot to
+ //    recovery with exact tap instructions. Best-effort: RR/Lineage
+ //    recovery has no script API Sleek can drive, so the final pick in
+ //    recovery is manual. Payload route is preferred when available.
+ //  - Fastboot image zip: no direct route from inside Android; Sleek
+ //    stages the file and says so instead of faking a flash.
+ static class RomUi{
+  Dialog d;TextView log,state;ScrollView logSv;ProgressBar prog;
+  Button primary,secondary,probeBtn,cancelBtn,closeBtn,rebootBtn,magiskBtn,deleteBtn;
+  List<CheckBox> acks=new ArrayList<>();
+  String hardBlock=null;boolean secondaryBlock=false;
+  boolean flashing=false,finishedOk=false;
+  boolean ueKnown=false,uePresent=false,twrp=false;
+  StringBuilder logBuf=new StringBuilder();
+ }
+ RomUi romUi=null; java.lang.Process romProcess=null;
+ String slotSuffix(){
+  try{Class<?> sp=Class.forName("android.os.SystemProperties");
+   String v=(String)sp.getMethod("get",String.class)
+    .invoke(null,"ro.boot.slot_suffix");
+   if(v!=null)return v.replace("_","").trim();}catch(Exception ignored){}
+  return "";}
+ int[] batteryState(){ // {percent, charging 1/0}
+  try{Intent i=registerReceiver(null,
+    new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+   if(i!=null){int level=i.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
+    int scale=i.getIntExtra(BatteryManager.EXTRA_SCALE,100);
+    int st=i.getIntExtra(BatteryManager.EXTRA_STATUS,-1);
+    boolean charging=st==BatteryManager.BATTERY_STATUS_CHARGING
+     ||st==BatteryManager.BATTERY_STATUS_FULL;
+    if(level>=0&&scale>0)return new int[]{level*100/scale,charging?1:0};}
+  }catch(Exception ignored){}
+  return new int[]{-1,0};}
+ long freeDataBytes(){
+  try{return new android.os.StatFs(
+   Environment.getDataDirectory().getPath()).getAvailableBytes();}
+  catch(Exception e){return -1;}}
+ String fmtDate(long epochSec){
+  if(epochSec<=0)return "unknown";
+  return new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.US)
+   .format(new Date(epochSec*1000L));}
+ boolean magiskAppInstalled(){
+  try{getPackageManager().getPackageInfo("com.topjohnwu.magisk",0);
+   return true;}catch(Exception e){return false;}}
+ void romLog(RomUi ui,String line){
+  runOnUiThread(()->{ui.logBuf.append(line).append("\n");
+   if(ui.log!=null){ui.log.setText(ui.logBuf.toString());
+    if(ui.logSv!=null)ui.logSv.post(
+     ()->ui.logSv.fullScroll(View.FOCUS_DOWN));}});}
+ // Streaming root command for update_engine --follow (can run 10-30
+ // min; runSu's 180s timeout must never kill it mid-write).
+ int runSuStream(String cmd,java.util.function.Consumer<String> onLine)
+     throws Exception{
+  ProcessBuilder pb=new ProcessBuilder("su","-c",cmd);
+  pb.redirectErrorStream(true);
+  java.lang.Process pr=pb.start();romProcess=pr;
+  try(BufferedReader br=new BufferedReader(
+      new InputStreamReader(pr.getInputStream(),"UTF-8"))){
+   String line;while((line=br.readLine())!=null)onLine.accept(line);}
+  int rc=pr.waitFor();romProcess=null;return rc;}
+
+ void showRomSheet(Job j){
+  RomUpdate.Info rom=j.rom;
+  if(activeSheet!=null&&activeSheet.isShowing()){
+   if(sheetInstalling||(romUi!=null&&romUi.flashing)){
+    toast("Finish the current install/update first.");return;}
+   try{activeSheet.dismiss();}catch(Exception ignored){}}
+  Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+  RomUi ui=new RomUi();ui.d=d;romUi=ui;
+  activeSheet=d;activeSheetJob=j;sheetInstalling=false;
+  d.setOnDismissListener(x->{if(romUi==ui)romUi=null;
+   if(activeSheet==d){activeSheet=null;activeSheetJob=null;}
+   if(!ui.flashing)deleteJobCache(j);}); // big cache copy goes away
+  LinearLayout sheet=new LinearLayout(this);
+  sheet.setOrientation(LinearLayout.VERTICAL);
+  GradientDrawable bg=new GradientDrawable(
+   GradientDrawable.Orientation.TL_BR,new int[]{CARD,CARD2});
+  float r=dp(Math.max(corner(),24));
+  bg.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
+  bg.setStroke(Math.max(1,dp(2)),ACC);sheet.setBackground(bg);
+  sheet.setPadding(dp(24),dp(14),dp(24),dp(20));
+  View handle=new View(this);handle.setBackground(glassBg(999));
+  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(dp(52),dp(5));
+  hlp.gravity=Gravity.CENTER_HORIZONTAL;hlp.setMargins(0,0,0,dp(8));
+  handle.setLayoutParams(hlp);sheet.addView(handle);
+  sheet.addView(eyebrow("✦ SYSTEM UPDATE • "+VER));
+  sheet.addView(tv((rom.romName.isEmpty()?"ROM zip":rom.romName)
+   +" — update this phone",20,TEXT,true));
+  sheet.addView(tv(j.name,12,MUT,false));
+
+  String curDevice=Build.DEVICE,curProduct=Build.PRODUCT;
+  int devVerdict=RomUpdate.deviceVerdict(rom,curDevice,curProduct);
+  int age=RomUpdate.ageVerdict(rom,Build.TIME/1000L,Build.FINGERPRINT);
+  String slot=slotSuffix();
+  String newBuild=!rom.display.isEmpty()?rom.display
+   :!rom.fingerprint.isEmpty()?rom.fingerprint:j.version;
+  // Verdict banner: device + age in one place.
+  String banner;int bannerCol;
+  if(devVerdict==RomUpdate.DEV_MISMATCH){
+   banner="⛔ Wrong device — this zip is for "
+    +String.join(", ",rom.devices)+", this phone is "+curDevice
+    +". Blocked unless you tick the advanced override below.";
+   bannerCol=PINK;}
+  else if(devVerdict==RomUpdate.DEV_UNKNOWN){
+   banner="⚠ Device not stated in this zip — Sleek cannot verify it "
+    +"is for "+curDevice+". Tick the acknowledgement below only if "
+    +"you are sure.";
+   bannerCol=WARN;}
+  else{
+   banner="✦ Device match: "+curDevice
+    +(slot.isEmpty()?"":" • running slot "+slot.toUpperCase(Locale.ROOT)
+      +", update writes the other slot");
+   bannerCol=OK;}
+  TextView bannerT=tv(banner,14,bannerCol,true);
+  bannerT.setBackground(glassBg(16));
+  bannerT.setPadding(dp(14),dp(11),dp(14),dp(11));
+  LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(-1,-2);
+  blp.setMargins(0,dp(12),0,dp(4));bannerT.setLayoutParams(blp);
+  sheet.addView(bannerT);
+  String ageLine;
+  if(age==RomUpdate.AGE_NEWER)ageLine="Newer build than the running system.";
+  else if(age==RomUpdate.AGE_OLDER)
+   ageLine="⚠ Older build than the running system — downgrading a ROM "
+    +"usually needs a clean flash; update_engine may refuse it by timestamp.";
+  else if(age==RomUpdate.AGE_SAME)
+   ageLine="Same build as the running system (re-flash).";
+  else ageLine="Build date not readable in the zip — newer/older unknown.";
+  sheet.addView(tv(ageLine,13,age==RomUpdate.AGE_OLDER?WARN:MUT,
+   age==RomUpdate.AGE_OLDER));
+
+  ScrollView sv=new ScrollView(this);sv.setFillViewport(true);
+  LinearLayout mid=new LinearLayout(this);
+  mid.setOrientation(LinearLayout.VERTICAL);
+  mid.setPadding(0,dp(4),0,dp(8));sv.addView(mid);
+  String[][] grid={
+   {"Zip type",RomUpdate.kindLabel(rom.kind)},
+   {"Size",fmtSize(j.totalSize)},
+   {"New build",newBuild},
+   {"Android",rom.android.isEmpty()?"unknown":rom.android
+     +(rom.securityPatch.isEmpty()?"":" • patch "+rom.securityPatch)},
+   {"Build date",fmtDate(rom.buildDateEpoch)
+     +(rom.buildDateText.isEmpty()?"":" ("+rom.buildDateText+")")},
+   {"For device",rom.devices.isEmpty()?"not stated"
+     :String.join(", ",rom.devices)},
+   {"Current build",Build.DISPLAY},
+   {"Current Android",Build.VERSION.RELEASE+" • "+curDevice
+     +(slot.isEmpty()?"":" • slot "+slot.toUpperCase(Locale.ROOT))},
+   {"Current fingerprint",Build.FINGERPRINT},
+   {"New fingerprint",rom.fingerprint.isEmpty()?"not stated":rom.fingerprint},
+   {"SHA-256",j.sha}};
+  for(int i=0;i<grid.length;i++){
+   LinearLayout cell=new LinearLayout(this);
+   cell.setOrientation(LinearLayout.VERTICAL);
+   cell.setBackground(glassBg(20));
+   cell.setPadding(dp(14),dp(12),dp(14),dp(12));
+   cell.setMinimumHeight(dp(56));
+   cell.addView(tv(grid[i][0],10,MUT,true));
+   TextView val=tv(grid[i][1],14,TEXT,true);
+   val.setPadding(0,dp(2),0,0);val.setTextIsSelectable(true);
+   cell.addView(val);
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+   lp.setMargins(0,dp(4),0,dp(4));cell.setLayoutParams(lp);
+   mid.addView(cell);}
+  for(String note:rom.notes)
+   mid.addView(tv("⚠ "+note,13,WARN,true));
+  if(rom.incrementalOta&&!rom.preBuild.isEmpty()
+     &&!rom.preBuild.equals(Build.FINGERPRINT)){
+   ui.hardBlock="Incremental OTA for a different pre-build — it "
+    +"cannot apply over "+Build.DISPLAY+". Download the full zip instead.";
+   ui.secondaryBlock=true; // recovery cannot apply it either
+   mid.addView(tv("⛔ "+ui.hardBlock,13,PINK,true));}
+  if(rom.kind==RomUpdate.PAYLOAD_AB
+     &&!RomUpdate.payloadHeadersOk(rom.payloadProps)){
+   ui.hardBlock="payload_properties.txt is missing/incomplete, so "
+    +"the direct A/B route cannot run. Stage it for recovery instead.";
+   mid.addView(tv("⛔ "+ui.hardBlock,13,PINK,true));}
+  if(rom.kind==RomUpdate.FASTBOOT)
+   mid.addView(tv("This is a fastboot image zip. Sleek cannot flash "
+    +"partition images from inside Android — that needs fastboot from "
+    +"another phone/PC. Sleek can stage the zip to Download for that.",
+    13,WARN,true));
+
+  // Pre-flight checklist
+  TextView preTitle=tv("Pre-flight — all required",15,ACC,true);
+  preTitle.setPadding(0,dp(14),0,dp(4));mid.addView(preTitle);
+  int[] batt=batteryState();
+  boolean battOk=batt[0]>=30;
+  TextView battT=tv((battOk?"✓ ":"⛔ ")+"Battery "
+   +(batt[0]<0?"unknown":batt[0]+"%")
+   +(batt[1]==1?" (charging)":"")
+   +(battOk?" — at least 30% required, satisfied."
+     :" — charge to at least 30% before updating."),
+   13,battOk?OK:PINK,true);
+  mid.addView(battT);
+  long free=freeDataBytes();
+  boolean spaceOk=free<0||free>j.totalSize+300L*1024*1024;
+  mid.addView(tv((spaceOk?"✓ ":"⛔ ")+"Free space "
+   +(free<0?"unknown":fmtSize(free))+" — staging needs about "
+   +fmtSize(j.totalSize)+" plus headroom.",
+   13,spaceOk?OK:PINK,true));
+  java.util.function.BiConsumer<String,Boolean> ack=(label,req)->{
+   CheckBox cb=new CheckBox(this);cb.setText(label);
+   cb.setTextColor(TEXT);cb.setTextSize(13);cb.setMinHeight(dp(48));
+   cb.setSingleLine(false);cb.setEllipsize(null);
+   cb.setButtonTintList(
+    android.content.res.ColorStateList.valueOf(ACC));
+   cb.setOnCheckedChangeListener((v,chk)->updateRomGate(j,ui));
+   mid.addView(cb);if(req)ui.acks.add(cb);};
+  ack.accept("I backed up what matters. A dirty update keeps data, "
+   +"but a failed flash or a needed clean flash can still cost it.",true);
+  ack.accept("Root/Magisk will be removed by the update. To keep it, "
+   +"after the update finishes and BEFORE rebooting, open Magisk → "
+   +"Install → Install to Inactive Slot (after OTA). Sleek never "
+   +"flashes modules silently.",true);
+  if(rom.vanillaHint||!rom.gappsHint)
+   ack.accept("Google apps: this zip "
+    +(rom.vanillaHint?"says vanilla/no-GApps":"shows no GApps inside")
+    +" — if your current build has them and this one does not, "
+    +"Google apps may break until flashed separately.",true);
+  if(age==RomUpdate.AGE_OLDER)
+   ack.accept("This build is OLDER than the running system and I "
+    +"still want to try it (clean flash may be required).",true);
+  if(devVerdict==RomUpdate.DEV_UNKNOWN)
+   ack.accept("The zip does not state its device and I verified "
+    +"myself that it is built for "+curDevice+".",true);
+  if(devVerdict==RomUpdate.DEV_MISMATCH)
+   ack.accept("ADVANCED OVERRIDE: this zip asserts "
+    +String.join(", ",rom.devices)+" but this phone is "+curDevice
+    +". I understand flashing it can brick the phone and recovery/"
+    +"update_engine will probably refuse it anyway.",true);
+  mid.addView(tv("Keep the old ROM zip and your current boot/init_boot "
+   +"images somewhere safe — the other slot is the rollback until the "
+   +"new build boots cleanly, and it stops being one after the next "
+   +"update.",12,MUT,false));
+
+  // Log viewer
+  TextView logTitle=tv("Log",15,ACC,true);
+  logTitle.setPadding(0,dp(14),0,dp(4));mid.addView(logTitle);
+  ui.log=tv("Nothing run yet. A read-only root probe runs first "
+   +"(slot, update_engine_client, TWRP, Magisk) — grant the su prompt.",
+   11,MUT,false);
+  ui.log.setTextIsSelectable(true);
+  ui.log.setTypeface(Typeface.MONOSPACE);
+  ui.logSv=new ScrollView(this);ui.logSv.setBackground(glassBg(16));
+  ui.logSv.setPadding(dp(12),dp(10),dp(12),dp(10));
+  ui.logSv.addView(ui.log);
+  mid.addView(ui.logSv,new LinearLayout.LayoutParams(-1,dp(180)));
+  LinearLayout logRow=new LinearLayout(this);
+  logRow.setOrientation(LinearLayout.HORIZONTAL);
+  Button copyLog=smallBtn("Copy log",false);
+  copyLog.setOnClickListener(v->copyText("ROM update log",
+   ui.logBuf.length()>0?ui.logBuf.toString():ui.log.getText().toString()));
+  logRow.addView(copyLog);
+  ui.probeBtn=smallBtn("Probe again (root, read-only)",false);
+  ui.probeBtn.setOnClickListener(v->romProbe(j,ui));
+  logRow.addView(ui.probeBtn);
+  mid.addView(logRow);
+  sheet.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
+
+  ui.prog=new ProgressBar(this,null,
+   android.R.attr.progressBarStyleHorizontal);
+  ui.prog.setProgressTintList(
+   android.content.res.ColorStateList.valueOf(ACC));
+  ui.prog.setIndeterminate(true);ui.prog.setVisibility(View.GONE);
+  sheet.addView(ui.prog);
+  ui.state=tv("",13,MUT,true);ui.state.setTextIsSelectable(true);
+  sheet.addView(ui.state);
+
+  ui.magiskBtn=btn("Open Magisk — Install to Inactive Slot (before reboot)",false);
+  ui.magiskBtn.setVisibility(View.GONE);
+  ui.magiskBtn.setOnClickListener(v->{
+   Intent li=getPackageManager()
+    .getLaunchIntentForPackage("com.topjohnwu.magisk");
+   if(li!=null)startActivity(li);
+   else toast("Magisk app not found — root will be gone after reboot");});
+  sheet.addView(ui.magiskBtn);
+  ui.rebootBtn=btn("Reboot to finish update",true);
+  ui.rebootBtn.setVisibility(View.GONE);
+  ui.rebootBtn.setOnClickListener(v->confirmSheet(
+   "Reboot to finish?",
+   "The update is written to the inactive slot. Rebooting switches "
+   +"to it.\n\nZip: "+j.name+"\nDevice: "+curDevice
+   +"\nCurrent: "+Build.DISPLAY+"\nNew: "+newBuild
+   +"\n\nIf you want to keep root, do Magisk → Install to Inactive "
+   +"Slot first. First boot can take several minutes.",
+   "Reboot now",()->new Thread(()->{
+     try{runSu("reboot");}catch(Exception e){
+      runOnUiThread(()->toast("Reboot failed: "+e.getMessage()));}}).start()));
+  sheet.addView(ui.rebootBtn);
+  ui.deleteBtn=btn("Delete staged copy in /data/ota_package",false);
+  ui.deleteBtn.setVisibility(View.GONE);
+  ui.deleteBtn.setOnClickListener(v->new Thread(()->{
+   try{String o=runSu("rm -f /data/ota_package/sleek-update.zip "
+     +"/data/ota_package/sleek-payload_properties.txt; echo deleted");
+    romLog(ui,"staged copy: "+o.trim());
+    runOnUiThread(()->ui.deleteBtn.setVisibility(View.GONE));
+   }catch(Exception e){romLog(ui,"delete staged failed: "+e.getMessage());}
+  }).start());
+  sheet.addView(ui.deleteBtn);
+
+  if(rom.kind==RomUpdate.PAYLOAD_AB){
+   ui.primary=btn("Update now — A/B inactive slot (root)",true);
+   ui.primary.setOnClickListener(v->confirmRomFlash(j,ui,
+    ()->flashPayload(j,ui)));
+   ui.secondary=btn("Stage for recovery instead + reboot to recovery",false);
+   ui.secondary.setOnClickListener(v->confirmRomFlash(j,ui,
+    ()->stageForRecovery(j,ui)));
+  }else if(rom.kind==RomUpdate.RECOVERY){
+   ui.primary=btn("Stage zip + reboot to recovery",true);
+   ui.primary.setOnClickListener(v->confirmRomFlash(j,ui,
+    ()->stageForRecovery(j,ui)));
+   ui.secondary=null;
+  }else{ // FASTBOOT
+   ui.primary=btn("Stage zip to Download (flash via fastboot elsewhere)",true);
+   ui.primary.setOnClickListener(v->stageForRecovery(j,ui,true));
+   ui.secondary=null;
+  }
+  sheet.addView(ui.primary);
+  if(ui.secondary!=null)sheet.addView(ui.secondary);
+  ui.cancelBtn=btn("Cancel update (asks update_engine to stop)",false);
+  ui.cancelBtn.setVisibility(View.GONE);
+  ui.cancelBtn.setOnClickListener(v->confirmSheet(
+   "Cancel the update?",
+   "Sleek asks update_engine to cancel — it does not kill the engine "
+   +"mid-write. The running slot is untouched either way; the "
+   +"inactive slot may be left incomplete and will be rewritten by "
+   +"the next update attempt.",
+   "Cancel update",()->new Thread(()->{
+     try{romLog(ui,"cancel: "+runSu("update_engine_client --cancel 2>&1").trim());}
+     catch(Exception e){romLog(ui,"cancel failed: "+e.getMessage());}}).start()));
+  sheet.addView(ui.cancelBtn);
+  ui.closeBtn=btn("Close — change nothing",false);
+  ui.closeBtn.setOnClickListener(v->{if(!ui.flashing)d.dismiss();});
+  sheet.addView(ui.closeBtn);
+  applyPoppins(sheet);d.setContentView(sheet);
+  Window w=d.getWindow();
+  if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+   w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+   w.setDimAmount(0.62f);
+   WindowManager.LayoutParams lp=w.getAttributes();
+   lp.width=WindowManager.LayoutParams.MATCH_PARENT;
+   lp.height=(int)(getResources().getDisplayMetrics().heightPixels*0.92);
+   lp.gravity=Gravity.BOTTOM;w.setAttributes(lp);}
+  d.show();
+  updateRomGate(j,ui);
+  romProbe(j,ui); // read-only; fills slot/engine/TWRP/Magisk facts
+ }
+ void updateRomGate(Job j,RomUi ui){
+  if(ui.primary==null)return;
+  boolean acksOk=true;
+  for(CheckBox cb:ui.acks)if(!cb.isChecked())acksOk=false;
+  int[] batt=batteryState();
+  boolean battOk=batt[0]>=30;
+  long free=freeDataBytes();
+  boolean spaceOk=free<0||free>j.totalSize+300L*1024*1024;
+  boolean ueOk=!(j.rom.kind==RomUpdate.PAYLOAD_AB
+   &&ui.ueKnown&&!ui.uePresent);
+  boolean ok=acksOk&&battOk&&spaceOk&&ueOk&&ui.hardBlock==null
+   &&!ui.flashing&&!ui.finishedOk;
+  if(j.rom.kind==RomUpdate.FASTBOOT)ok=!ui.flashing; // staging only
+  ui.primary.setEnabled(ok);
+  if(ui.secondary!=null)
+   ui.secondary.setEnabled(acksOk&&battOk&&spaceOk&&!ui.flashing
+    &&!ui.finishedOk&&!ui.secondaryBlock);
+  if(ui.state!=null&&!ui.flashing&&!ui.finishedOk){
+   String why=ui.hardBlock!=null?ui.hardBlock
+    :!battOk?"Charge to at least 30% first (now "
+      +(batt[0]<0?"unknown":batt[0]+"%")+")."
+    :!spaceOk?"Not enough free space to stage this zip."
+    :!ueOk?"update_engine_client not found on this ROM — use "
+      +"Stage for recovery instead."
+    :!acksOk?"Tick every pre-flight item to enable the update."
+    :"Ready. Nothing has been flashed yet.";
+   ui.state.setText(why);}}
+ void confirmRomFlash(Job j,RomUi ui,Runnable go){
+  RomUpdate.Info rom=j.rom;
+  int[] batt=batteryState();
+  if(batt[0]<30){toast("Battery under 30% — charge first");
+   updateRomGate(j,ui);return;}
+  String newBuild=!rom.display.isEmpty()?rom.display:j.version;
+  confirmSheet("Flash this ROM zip?",
+   "Zip: "+j.name+" ("+fmtSize(j.totalSize)+")"
+   +"\nType: "+RomUpdate.kindLabel(rom.kind)
+   +"\nFor device: "+(rom.devices.isEmpty()?"not stated"
+     :String.join(", ",rom.devices))
+   +"\nThis phone: "+Build.DEVICE
+   +(slotSuffix().isEmpty()?"":" (slot "+slotSuffix().toUpperCase(Locale.ROOT)+")")
+   +"\nCurrent build: "+Build.DISPLAY
+   +"\nNew build: "+newBuild
+   +"\nBattery: "+(batt[0]<0?"unknown":batt[0]+"%")
+   +"\n\nThis is the last confirm before a root command runs. "
+   +"Sleek will not reboot on its own.",
+   "Yes — start",go);}
+ void romProbe(Job j,RomUi ui){
+  new Thread(()->{
+   romLog(ui,"probe (root, read-only)…");
+   try{String out=runSu(
+     "id; echo SLOT=$(getprop ro.boot.slot_suffix); "
+     +"echo UE=$(command -v update_engine_client 2>/dev/null "
+     +"|| ls /system/bin/update_engine_client 2>/dev/null || echo MISSING); "
+     +"if [ -d /sdcard/TWRP ] || [ -d /data/media/0/TWRP ]; "
+     +"then echo TWRP=yes; else echo TWRP=no; fi; "
+     +"echo MAGISK_BIN=$(command -v magisk 2>/dev/null || echo none); "
+     +"echo OTA_DIR=$(ls -ld /data/ota_package 2>/dev/null || echo missing); "
+     +"df /data 2>/dev/null | tail -1");
+    for(String line:out.split("\n"))romLog(ui,"probe: "+line.trim());
+    ui.ueKnown=true;
+    ui.uePresent=!out.contains("UE=MISSING")&&out.contains("UE=");
+    ui.twrp=out.contains("TWRP=yes");
+    romLog(ui,"probe verdict: update_engine_client "
+     +(ui.uePresent?"present":"MISSING")
+     +", TWRP folder "+(ui.twrp?"found":"not found")
+     +", Magisk app "+(magiskAppInstalled()?"installed":"not found"));
+   }catch(Exception e){
+    romLog(ui,"probe failed (root denied/unavailable?): "+e.getMessage());
+    romLog(ui,"Flashing needs root — grant Sleek in Magisk/KernelSU, "
+     +"then Probe again.");}
+   runOnUiThread(()->updateRomGate(j,ui));
+  }).start();}
+ long[] payloadOffsetInZip(File src)throws Exception{
+  try(RandomAccessFile raf=new RandomAccessFile(src,"r")){
+   long len=raf.length();
+   int tailLen=(int)Math.min(len,65557);
+   byte[] tail=new byte[tailLen];
+   raf.seek(len-tailLen);raf.readFully(tail);
+   long[] cd=RomUpdate.findCentralDir(tail,len);
+   if(cd==null)throw new Exception(
+    "zip central directory not found (zip64?) — direct A/B route "
+    +"unavailable, stage for recovery instead");
+   if(cd[1]>16L*1024*1024)throw new Exception("central directory too large");
+   byte[] cdBytes=new byte[(int)cd[1]];
+   raf.seek(cd[0]);raf.readFully(cdBytes);
+   long[] ent=RomUpdate.centralEntry(cdBytes,"payload.bin");
+   if(ent==null)throw new Exception("payload.bin entry not found in zip");
+   if(ent[2]!=0)throw new Exception(
+    "payload.bin is compressed (method "+ent[2]+") — update_engine "
+    +"needs it stored; stage for recovery instead");
+   byte[] local=new byte[64];
+   raf.seek(ent[0]);raf.readFully(local);
+   long dataOff=RomUpdate.localDataOffset(local);
+   if(dataOff<0)throw new Exception("payload.bin local header unreadable");
+   return new long[]{ent[0]+dataOff,ent[1]};}}
+ void flashPayload(Job j,RomUi ui){
+  ui.flashing=true;ui.d.setCancelable(false);
+  ui.d.setCanceledOnTouchOutside(false);
+  ui.prog.setVisibility(View.VISIBLE);
+  ui.cancelBtn.setVisibility(View.VISIBLE);
+  ui.closeBtn.setText("Flashing — keep Sleek open");
+  ui.closeBtn.setEnabled(false);
+  if(ui.probeBtn!=null)ui.probeBtn.setEnabled(false);
+  updateRomGate(j,ui);
+  ui.state.setText("Updating the inactive slot… keep the phone awake "
+   +"and plugged in. The running system stays usable.");
+  new Thread(()->{
+   boolean ok=false;String failMsg=null;
+   try{
+    long[] off=payloadOffsetInZip(j.sourceFile);
+    romLog(ui,"payload.bin inside zip: offset="+off[0]+" size="+off[1]);
+    String headers=RomUpdate.payloadHeaders(j.rom.payloadProps);
+    romLog(ui,"headers:\n"+headers);
+    romLog(ui,"staging zip to /data/ota_package/sleek-update.zip …");
+    String stage=runSu(
+     "mkdir -p /data/ota_package && "
+     +"cp "+shellQuote(j.sourceFile.getAbsolutePath())
+     +" /data/ota_package/sleek-update.zip.tmp && "
+     +"mv /data/ota_package/sleek-update.zip.tmp "
+     +"/data/ota_package/sleek-update.zip && "
+     +"chmod 644 /data/ota_package/sleek-update.zip && "
+     +"(restorecon /data/ota_package/sleek-update.zip 2>/dev/null || true) && "
+     +"SZ=$(stat -c %s /data/ota_package/sleek-update.zip); "
+     +"echo STAGED_SIZE=$SZ; "
+     +"if [ \"$SZ\" != \""+j.sourceFile.length()+"\" ]; "
+     +"then echo STAGE_MISMATCH; exit 1; fi; echo STAGED_OK");
+    for(String line:stage.split("\n"))romLog(ui,"stage: "+line.trim());
+    if(!stage.contains("STAGED_OK"))
+     throw new Exception("staging failed or size mismatch — nothing flashed");
+    String cmd="update_engine_client --update --follow "
+     +"--payload=file:///data/ota_package/sleek-update.zip "
+     +"--offset="+off[0]+" --size="+off[1]
+     +" --headers="+shellQuote(headers)+" 2>&1";
+    romLog(ui,"running: update_engine_client --update --follow "
+     +"--payload=file:///data/ota_package/sleek-update.zip "
+     +"--offset="+off[0]+" --size="+off[1]+" --headers=<payload_properties>");
+    final boolean[] needReboot={false};
+    int rc=runSuStream(cmd,line->{
+     romLog(ui,line);
+     if(line.contains("UPDATED_NEED_REBOOT")
+        ||line.toLowerCase(Locale.ROOT).contains("need reboot")
+        ||line.toLowerCase(Locale.ROOT).contains("update succeeded"))
+      needReboot[0]=true;});
+    romLog(ui,"update_engine_client exit="+rc
+     +" needRebootMarker="+needReboot[0]);
+    if(rc==0){ok=true;
+     if(!needReboot[0])romLog(ui,"exit 0 without an explicit "
+      +"NEED_REBOOT marker — treated as success, but read the log "
+      +"above before rebooting.");}
+    else failMsg="update_engine exited "+rc
+     +" — running slot untouched, read the log (timestamp/device/"
+     +"signature refusals show there).";
+   }catch(Exception e){failMsg=e.getMessage();}
+   final boolean fok=ok;final String ffail=failMsg;
+   runOnUiThread(()->{
+    ui.flashing=false;ui.finishedOk=fok;
+    ui.prog.setVisibility(View.GONE);
+    ui.cancelBtn.setVisibility(View.GONE);
+    ui.closeBtn.setEnabled(true);ui.closeBtn.setText("Close");
+    if(ui.probeBtn!=null)ui.probeBtn.setEnabled(true);
+    ui.d.setCancelable(true);
+    if(fok){
+     ui.state.setText("✓ Update written to the inactive slot. "
+      +"To keep root: Magisk → Install → Install to Inactive Slot "
+      +"(after OTA) BEFORE rebooting. Then reboot to finish. "
+      +"The old build stays on the other slot as rollback until "
+      +"the new one boots cleanly.");
+     ui.rebootBtn.setVisibility(View.VISIBLE);
+     if(magiskAppInstalled())ui.magiskBtn.setVisibility(View.VISIBLE);
+     ui.deleteBtn.setVisibility(View.VISIBLE);
+     recordHistory("ROM update staged to inactive slot: "+j.name);
+     toast("✓ ROM update ready — Magisk inactive-slot step, then reboot");
+     notifyResult("rom:"+Build.DEVICE,"✓ ROM update ready to reboot",
+      j.name+"\nDo Magisk Install to Inactive Slot first if you want root.");
+    }else{
+     ui.state.setText("✗ Update failed: "+ffail
+      +" Staged zip kept in /data/ota_package for retry/inspection.");
+     ui.deleteBtn.setVisibility(View.VISIBLE);
+     recordHistory("ROM update FAILED: "+j.name+" — "+ffail);
+     toast("✗ ROM update failed — running slot untouched, see log");
+     notifyResult("rom:"+Build.DEVICE,"✗ ROM update failed",
+      j.name+"\n"+ffail);
+    }
+    updateRomGate(j,ui);});
+  }).start();}
+ void stageForRecovery(Job j,RomUi ui){stageForRecovery(j,ui,false);}
+ void stageForRecovery(Job j,RomUi ui,boolean stageOnly){
+  ui.flashing=true;updateRomGate(j,ui);
+  if(ui.probeBtn!=null)ui.probeBtn.setEnabled(false);
+  ui.prog.setVisibility(View.VISIBLE);
+  String safeTmp=j.name.replaceAll("[^A-Za-z0-9._-]","_");
+  if(!safeTmp.toLowerCase(Locale.ROOT).endsWith(".zip"))
+   safeTmp+=".zip";
+  final String safeName=safeTmp;
+  final String dest="/sdcard/Download/SleekROM/"+safeName;
+  new Thread(()->{
+   boolean ok=false,ors=false;String failMsg=null;
+   try{
+    String out=runSu(
+     "mkdir -p /sdcard/Download/SleekROM && "
+     +"cp "+shellQuote(j.sourceFile.getAbsolutePath())
+     +" "+shellQuote(dest)+" && chmod 644 "+shellQuote(dest)+" && "
+     +"SZ=$(stat -c %s "+shellQuote(dest)+"); echo STAGED_SIZE=$SZ; "
+     +"if [ \"$SZ\" != \""+j.sourceFile.length()+"\" ]; "
+     +"then echo STAGE_MISMATCH; exit 1; fi; "
+     +"if [ -d /sdcard/TWRP ] || [ -d /data/media/0/TWRP ]; then "
+     +"mkdir -p /cache/recovery && "
+     +"printf 'install "+dest+"\\n' > /cache/recovery/openrecoveryscript && "
+     +"echo ORS=yes; else echo ORS=no; fi; echo STAGED_OK");
+    for(String line:out.split("\n"))romLog(ui,"stage: "+line.trim());
+    ors=out.contains("ORS=yes");
+    ok=out.contains("STAGED_OK");
+    if(!ok)failMsg="staging failed or size mismatch";
+   }catch(Exception e){failMsg=e.getMessage();}
+   final boolean fok=ok,fors=ors;final String ffail=failMsg;
+   runOnUiThread(()->{
+    ui.flashing=false;ui.prog.setVisibility(View.GONE);
+    if(ui.probeBtn!=null)ui.probeBtn.setEnabled(true);
+    if(fok){
+     recordHistory("ROM zip staged for recovery: "+dest
+      +(fors?" (OpenRecoveryScript written)":""));
+     toast("✓ Staged to Download/SleekROM/"+safeName);
+     notifyResult("rom:"+Build.DEVICE,"ROM zip staged for recovery",
+      dest);
+     if(stageOnly){
+      ui.state.setText("✓ Staged at "+dest+". Flash it with fastboot "
+       +"from another phone/PC — Sleek does not flash images directly.");
+      updateRomGate(j,ui);return;}
+     ui.state.setText("✓ Staged at "+dest
+      +(fors?" and OpenRecoveryScript written — TWRP should install "
+        +"it on entering recovery."
+        :". No TWRP detected, so recovery will not auto-install: "
+        +"in RR/Lineage recovery tap Apply update → Apply from SD "
+        +"card / internal storage and pick Download/SleekROM/"
+        +safeName+" (exact wording varies), or Apply from ADB and "
+        +"sideload from another phone/PC."));
+     confirmSheet("Reboot to recovery now?",
+      "Staged: "+dest+"\nDevice: "+Build.DEVICE
+      +"\nCurrent: "+Build.DISPLAY
+      +"\nNew: "+(!j.rom.display.isEmpty()?j.rom.display:j.version)
+      +(fors?"\n\nTWRP script written — it should start installing "
+        +"by itself. Watch it; do not reboot mid-flash."
+        :"\n\nIn recovery: Apply update → choose the staged zip "
+        +"from internal storage (Download/SleekROM/"+safeName+"), "
+        +"confirm, and let it finish. Dirty update keeps data; "
+        +"if it bootloops, the other slot / old zip is your way back.")
+      +"\n\nRoot/Magisk: reflash or install to inactive slot per "
+      +"your recovery's flow before first boot if you want root kept.",
+      "Reboot to recovery",()->new Thread(()->{
+        try{runSu("reboot recovery");}catch(Exception e){
+         runOnUiThread(()->toast(
+          "Reboot failed: "+e.getMessage()));}}).start());
+    }else{
+     ui.state.setText("✗ Staging failed: "+ffail);
+     toast("✗ ROM staging failed — see log");
+    }
+    updateRomGate(j,ui);});
+  }).start();}
+
  // ---------- Universal: find packages / attach OBB / app action sheet ----------
  void findPackages(){setStatus("Scanning Downloads for packages…");
   new Thread(()->{List<String[]> found=new ArrayList<>();

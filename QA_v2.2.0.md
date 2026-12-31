@@ -19,6 +19,6 @@
   same keystore. Permissions unchanged, no INTERNET.
   SHA-256 1e7965690b7682a62be0449768167fe09866b982a4556c0ebcfc2fd709d86ec0
 - Preview rendered mock (not on-device), viewed:
-  build/sleek-installer-v2.2-preview.png
+  workspace/your_files/sleek-installer-v2.2-preview.png
 - Untested on Pixel: Moovit split root install, sheet on intent,
   find-packages scan, attach OBB, app-sheet root actions, biometric.

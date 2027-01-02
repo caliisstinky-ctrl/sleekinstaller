@@ -1502,6 +1502,12 @@ GradientDrawable cardBg(){
    phase("still verification-blocked · retrying with verifier paused…");
    recordHistory("Root: "+j.label+" still verification-blocked, retrying verifier-off");
    out=rootAttemptSync(j,sel," --skip-verification",true,stage,true);}
+  if(isVerificationFailure(out)){
+   // Last shot: verifier paused and NO --skip-verification flag, in
+   // case a ROM build's verifier path chokes on the flag itself.
+   phase("still verification-blocked \u00b7 final retry, verifier paused, no skip flag\u2026");
+   recordHistory("Root: "+j.label+" still verification-blocked, final retry verifier-off no-skip");
+   out=rootAttemptSync(j,sel," --no-skip-verification",true,stage,true);}
   if(!out.toLowerCase(Locale.ROOT).contains("success"))
    try{runSu("rm -rf "+shellQuote(stage));}catch(Exception ignored){}
   return out;}
@@ -1540,6 +1546,8 @@ GradientDrawable cardBg(){
        .append(shellQuote("Failure [staged size mismatch "+part.name+" expected "+part.size+" got "))
        .append("\"$SZ\"']'; exit 1; fi; ");}
    String flags=rootFlags()+extraFlags;
+  if(extraFlags.contains("--no-skip-verification"))
+   flags=flags.replace(" --skip-verification","").replace(" --no-skip-verification","");
    if(verifierOff){
     // Pause Play Protect package verification for this one install only.
     // Original values saved; trap restores them on ANY exit path

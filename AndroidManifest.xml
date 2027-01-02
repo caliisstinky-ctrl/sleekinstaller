@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.sleekinstallerreborn.app" android:versionCode="356" android:versionName="3.5.6">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.sleekinstallerreborn.app" android:versionCode="358" android:versionName="3.5.8">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
@@ -68,6 +68,69 @@
                 <data android:scheme="http"/><data android:scheme="https"/>
                 <data android:host="*"/>
                 <data android:mimeType="*/*"/>
+                <data android:pathPattern=".*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.zip"/>
+            </intent-filter>
+            <intent-filter android:priority="90">
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.INSTALL_PACKAGE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/><data android:scheme="file"/>
+                <data android:pathPattern=".*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apks"/>
+                <data android:pathPattern=".*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apkm"/>
+                <data android:pathPattern=".*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.xapk"/>
+                <data android:pathPattern=".*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.zip"/>
+            </intent-filter>
+            <intent-filter android:priority="90">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="http"/><data android:scheme="https"/>
+                <data android:host="*"/>
                 <data android:pathPattern=".*\\.apk"/>
                 <data android:pathPattern=".*\\..*\\.apk"/>
                 <data android:pathPattern=".*\\..*\\..*\\.apk"/>

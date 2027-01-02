@@ -10,7 +10,7 @@ import java.io.*;import java.util.*;import java.util.zip.*;import java.security.
 import org.json.*;
 
 public class MainActivity extends Activity{
- static final String VER="v3.5.6";
+ static final String VER="v3.5.8";
  static final String[] THEMES={"Sleek","Phantom Violet AMOLED","Nuage Serif Mono","Grid Glass","Terminal","Text List","Neutral Dark","Midnight Blue","Ember Dark"};
  SharedPreferences p; LinearLayout root,content; TextView status;
  Handler handler=new Handler(Looper.getMainLooper()); int hue=0,tab=0,subTab=0;
@@ -24,12 +24,21 @@ public class MainActivity extends Activity{
  String lastIntentSig=""; long lastIntentAt=0,lastSheetAt=0; String lastSheetKey="";
  Dialog activeSheet=null; Job activeSheetJob=null; boolean sheetInstalling=false,sheetSucceeded=false;
  java.util.function.Consumer<String> installPhase=null; // Universal-style in-sheet progress
- void phase(String t){java.util.function.Consumer<String> c=installPhase;if(c!=null)runOnUiThread(()->c.accept(t));}
+ volatile String lastPhase="";volatile long installStartedAt=0;
+ void phase(String t){lastPhase=t;java.util.function.Consumer<String> c=installPhase;if(c!=null)runOnUiThread(()->c.accept(t));}
+ // Elapsed ticker: pm/session installs can sit silent inside Android for
+ // a while; a ticking phase line proves it is working, not stuck.
+ void startInstallTicker(String ik){installStartedAt=System.currentTimeMillis();
+  new Thread(()->{while(true){try{Thread.sleep(1000);}catch(Exception e){return;}
+   synchronized(installingKeys){if(!installingKeys.contains(ik))return;}
+   java.util.function.Consumer<String> c=installPhase;if(c==null)continue;
+   long secs=(System.currentTimeMillis()-installStartedAt)/1000;
+   if(secs>=2){String t=lastPhase+" · "+secs+"s";runOnUiThread(()->c.accept(t));}}}).start();}
  String jobKey(Job j){return j==null?"":(j.sha!=null&&!j.sha.isEmpty()?j.sha:(j.uri==null?j.pkg:j.uri.toString()));}
  Job queueFind(Uri uri,String sha){for(Job q:queue){
    if(uri!=null&&q.uri!=null&&q.uri.toString().equals(uri.toString()))return q;
    if(sha!=null&&!sha.isEmpty()&&sha.equals(q.sha))return q;}return null;}
- // Success ALWAYS leaves the queue (Cali, Dec 30) — match by identity,
+ // Success ALWAYS leaves the queue (Vincent, Dec 30) — match by identity,
  // URI, SHA, or same package+versionCode, not just object identity: the
  // sheet job, a restored job and a duplicate entry can be different
  // objects for the same file, and identity-only removal left it queued.
@@ -76,7 +85,7 @@ public class MainActivity extends Activity{
  boolean LOWER=false,SLEEK=true; int FONT=2; //0 serif/mono 1 mono 2 sans
  Typeface POP;
  // Poppins Regular everywhere by default — hierarchy comes from size
- // and color, never a heavier weight (Cali, Dec 30).
+ // and color, never a heavier weight (Vincent, Dec 30).
  Typeface poppins(boolean bold){if(POP==null){try{
    POP=getResources().getFont(R.font.poppins_regular);
   }catch(Exception e){POP=Typeface.SANS_SERIF;}}
@@ -110,7 +119,16 @@ public class MainActivity extends Activity{
    +" ("+VersionCompare.fmtCode(j.installedCode)+")  →  "+j.version
    +" ("+VersionCompare.fmtCode(j.versionCode)+")";}
 
- protected void onCreate(Bundle b){super.onCreate(b);p=getSharedPreferences("sir",0);applyTheme();build();
+ protected void onCreate(Bundle b){super.onCreate(b);p=getSharedPreferences("sir",0);
+  // v3.5.8 one-time: Root installs skip the Play Protect verification
+  // scan by default. Verified-first root installs sat on "Installing"
+  // while the verifier scanned (and flagged Sleek apps then failed and
+  // retried, doubling/tripling the wait). The user already picked Root
+  // and tapped Install; Settings -> Install options -> Package
+  // verification turns verified-first back on.
+  if(!p.getBoolean("fast_root_v358",false))
+   p.edit().putBoolean("verification",false).putBoolean("fast_root_v358",true).apply();
+  applyTheme();build();
   if(Build.VERSION.SDK_INT>=33)try{requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},1);}catch(Exception e){}
   if(b==null)handleIntent(getIntent());restoreQueue();cleanupCache();}
  protected void onResume(){super.onResume();
@@ -729,7 +747,7 @@ GradientDrawable cardBg(){
    File pf=new File(path);
    if(pf.canRead()){hashCopy(pf,src,md,buf);if(src.length()>0)return;}
   }
-  // Root copy (Cali runs Root authorizer): resolved path first,
+  // Root copy (Vincent runs Root authorizer): resolved path first,
   // then exact name in Download dirs, newest first.
   StringBuilder cmd=new StringBuilder();
   if(path!=null)cmd.append("cp ").append(shellQuote(path)).append(" ")
@@ -1164,8 +1182,10 @@ GradientDrawable cardBg(){
    return "Android couldn't parse this file — it may be corrupt or not a real APK/bundle. "
     +"Re-download it; Sleek did not modify it. ["+m+"]";
   if(m.contains("USER_RESTRICTED")||m.contains("INSTALL_BLOCKED")||m.contains("VERIFICATION"))
-   return "Android blocked this install (verification/restriction). Check Play Protect / "
-    +"install-unknown-apps settings, then retry. ["+m+"]";
+   return "Android blocked this install (verification/restriction). Root mode skips "
+    +"the Play Protect scan by default and auto-retries with the verifier paused for "
+    +"that one install (restored after) — if you still see this, update Sleek "
+    +"Installer and Retry in Root mode. ["+m+"]";
   return m.isEmpty()?"Install failed — see History.":m;}
  boolean fatalInstallError(String out){
   String m=out==null?"":out;
@@ -1245,6 +1265,7 @@ GradientDrawable cardBg(){
    if(!installingKeys.add(ik)){toast("Already installing "+j.label);
      if(state!=null)state.setText("Already installing "+j.label+" — wait for that result.");
      return;}}
+  startInstallTicker(ik);
   phase("preparing "+j.label+"…");
   String mode=p.getString("mode","Session (system)");
   if(mode.startsWith("Shizuku")){
@@ -1296,7 +1317,7 @@ GradientDrawable cardBg(){
        setStatus(ok?doneMsg.substring(2):"Install failed: "+installErrorHelp(rmsg));});
       if(ok)handleObb(j,false);
       return;}
-     Thread.sleep(1000);}
+     Thread.sleep(250);}
     synchronized(installingKeys){installingKeys.remove(jobKey(j));}
     runOnUiThread(()->{String m="Still waiting on Android — confirm in the system dialog. If it installs, it leaves the queue automatically.";
      sheetTerminal(false,m);toast(m);});
@@ -1376,7 +1397,7 @@ GradientDrawable cardBg(){
   if(p.getBoolean("allow_test",false))f.append(" -t");
   if(p.getBoolean("grant_perms",false))f.append(" -g");
   if(p.getBoolean("bypass_low_target",false)&&Build.VERSION.SDK_INT>=34)f.append(" --bypass-low-target-sdk-block");
-  if(!p.getBoolean("verification",true))f.append(" --skip-verification");
+  if(!p.getBoolean("verification",false))f.append(" --skip-verification");
   String loc=p.getString("location","Auto");
   if(loc.equals("Internal"))f.append(" --install-location 1");
   else if(loc.equals("External"))f.append(" --install-location 2");
@@ -1401,7 +1422,40 @@ GradientDrawable cardBg(){
  //   pm install-commit N                    (pm install-abandon N on failure)
  // Files are staged to /data/local/tmp first: pm (shell/system) often cannot
  // read this app's private cache under SELinux.
+ // Root install, fast path (v3.5.8): --skip-verification by default so
+ // installs don't sit in the Play Protect scan; verified-first is a
+ // Settings toggle. Verification failures still auto-retry:
+ // pm install as root STILL runs the package verifier, so an app Play
+ // Protect has flagged (e.g. Sleek Hub "hostile downloader") dies with
+ // INSTALL_FAILED_VERIFICATION_FAILURE even in Root mode unless the
+ // Package verification toggle was manually turned off first. The user
+ // already chose Root + tapped Install, so retry automatically:
+ //   1. normal flags
+ //   2. + --skip-verification
+ //   3. verifier settings temporarily off (saved + restored via trap)
+ // Only a verification failure triggers a retry; every other failure
+ // (signature, downgrade, splits...) returns immediately, unchanged.
  String rootInstallSync(Job j,List<Part> sel){
+  // Stage once: retries reuse the staged copies instead of re-copying
+  // every part (the old flow copied the whole APK up to 3 times).
+  String stage="/data/local/tmp/sleek-"+System.currentTimeMillis();
+  String out=rootAttemptSync(j,sel,"",false,stage,false);
+  if(isVerificationFailure(out)&&!rootFlags().contains("--skip-verification")){
+   phase("verification blocked · retrying root with --skip-verification…");
+   recordHistory("Root: "+j.label+" verification-blocked, retrying --skip-verification");
+   out=rootAttemptSync(j,sel," --skip-verification",false,stage,true);}
+  if(isVerificationFailure(out)){
+   phase("still verification-blocked · retrying with verifier paused…");
+   recordHistory("Root: "+j.label+" still verification-blocked, retrying verifier-off");
+   out=rootAttemptSync(j,sel," --skip-verification",true,stage,true);}
+  if(!out.toLowerCase(Locale.ROOT).contains("success"))
+   try{runSu("rm -rf "+shellQuote(stage));}catch(Exception ignored){}
+  return out;}
+ boolean isVerificationFailure(String out){
+  String m=out==null?"":out;
+  return m.contains("INSTALL_FAILED_VERIFICATION_FAILURE")
+   ||m.contains("VERIFICATION_FAILURE");}
+ String rootAttemptSync(Job j,List<Part> sel,String extraFlags,boolean verifierOff,String stage,boolean reuseStage){
   // Split injection, hardened:
   //  - actual file lengths (never stale part.size) for -S total + per-part -S
   //  - original split names preserved (sanitized, unique) as install-write name
@@ -1409,7 +1463,6 @@ GradientDrawable cardBg(){
   //    in-shell before create; any mismatch aborts with the exact part
   //  - every install-write checked; failure abandons session + reports
   //    part name/size/session/pm output. Commit failure also abandons.
-  String stage="/data/local/tmp/sleek-"+System.currentTimeMillis();
   try{
    for(Part part:sel){part.size=part.file.length();
     if(part.size<=0)return "Failure [empty/missing part "+part.name+"]";}
@@ -1417,32 +1470,47 @@ GradientDrawable cardBg(){
    phase("root · staging "+sel.size()+" parts · "+fmtSize(total));
    Set<String> used=new HashSet<>();List<String> names=new ArrayList<>(),staged=new ArrayList<>();
    StringBuilder cmd=new StringBuilder();
-   cmd.append("mkdir -p ").append(shellQuote(stage))
+   if(!reuseStage)cmd.append("mkdir -p ").append(shellQuote(stage))
       .append(" && chmod 755 ").append(shellQuote(stage)).append(" || exit 1; ");
    for(int i=0;i<sel.size();i++){Part part=sel.get(i);
     String name=writeName(part,used);names.add(name);
     String dest=stage+"/"+name;staged.add(dest);
+    if(reuseStage)continue;
     cmd.append("cp ").append(shellQuote(part.file.getAbsolutePath())).append(" ")
        .append(shellQuote(dest))
        .append(" && chmod 644 ").append(shellQuote(dest))
        .append(" || { echo ").append(shellQuote("Failure [stage cp "+part.name+"]"))
-       .append("; rm -rf ").append(shellQuote(stage)).append("; exit 1; }; ")
+       .append("; exit 1; }; ")
        .append("SZ=$(stat -c %s ").append(shellQuote(dest)).append(" 2>/dev/null); ")
        .append("if [ \"$SZ\" != \"").append(part.size).append("\" ]; then echo ")
        .append(shellQuote("Failure [staged size mismatch "+part.name+" expected "+part.size+" got "))
-       .append("\"$SZ\"']'; rm -rf ").append(shellQuote(stage)).append("; exit 1; fi; ");}
-   String flags=rootFlags();
+       .append("\"$SZ\"']'; exit 1; fi; ");}
+   String flags=rootFlags()+extraFlags;
+   if(verifierOff){
+    // Pause Play Protect package verification for this one install only.
+    // Original values saved; trap restores them on ANY exit path
+    // (success, write failure, commit failure) — never left off.
+    cmd.append("OLD1=$(settings get global package_verifier_enable); ")
+       .append("OLD2=$(settings get global verifier_verify_adb_installs); ")
+       .append("restore_verifier(){ ")
+       .append("if [ \"$OLD1\" = null ] || [ -z \"$OLD1\" ]; then settings delete global package_verifier_enable >/dev/null 2>&1; ")
+       .append("else settings put global package_verifier_enable \"$OLD1\" >/dev/null 2>&1; fi; ")
+       .append("if [ \"$OLD2\" = null ] || [ -z \"$OLD2\" ]; then settings delete global verifier_verify_adb_installs >/dev/null 2>&1; ")
+       .append("else settings put global verifier_verify_adb_installs \"$OLD2\" >/dev/null 2>&1; fi; }; ")
+       .append("trap restore_verifier EXIT; ")
+       .append("settings put global package_verifier_enable 0; ")
+       .append("settings put global verifier_verify_adb_installs 0; ")
+       .append("echo 'verifier paused for this install (restored after)'; ");}
    if(sel.size()==1){
     phase("root · pm install "+names.get(0));
-    cmd.append("OUT=$(pm install").append(flags).append(" ")
+    cmd.append("echo 'installing with Android'; OUT=$(pm install").append(flags).append(" ")
        .append(shellQuote(staged.get(0))).append(" 2>&1); RC=$?; echo \"$OUT\"; ");
    }else{
     phase("root · creating session · "+fmtSize(total));
     cmd.append("OUT=$(pm install-create").append(flags).append(" -S ").append(total)
        .append(" 2>&1); echo \"$OUT\"; ");
     cmd.append("SID=$(echo \"$OUT\" | sed -n 's/.*\\[\\([0-9][0-9]*\\)\\].*/\\1/p'); ");
-    cmd.append("if [ -z \"$SID\" ]; then echo 'Failure [install-create gave no session]'; rm -rf ")
-       .append(shellQuote(stage)).append("; exit 1; fi; echo \"session $SID\"; ");
+    cmd.append("if [ -z \"$SID\" ]; then echo 'Failure [install-create gave no session]'; exit 1; fi; echo \"session $SID\"; ");
     for(int i=0;i<sel.size();i++){Part part=sel.get(i);
      cmd.append("echo ").append(shellQuote("writing part "+(i+1)+"/"+sel.size()+" "+names.get(i)+" "+part.size+" bytes"))
         .append("; WOUT=$(pm install-write -S ").append(part.size)
@@ -1450,21 +1518,28 @@ GradientDrawable cardBg(){
         .append(shellQuote(staged.get(i))).append(" 2>&1); WRC=$?; echo \"$WOUT\"; ")
         .append("if [ $WRC -ne 0 ]; then pm install-abandon \"$SID\" >/dev/null 2>&1; echo ")
         .append(shellQuote("Failure [install-write "+names.get(i)+" ("+part.size+" bytes) session "))
-        .append("\"$SID\"']'; rm -rf ").append(shellQuote(stage)).append("; exit 1; fi; ");}
-    cmd.append("echo 'committing session'; OUT=$(pm install-commit \"$SID\" 2>&1); RC=$?; echo \"$OUT\"; ")
+        .append("\"$SID\"']'; exit 1; fi; ");}
+    cmd.append("echo 'installing with Android (committing session)'; OUT=$(pm install-commit \"$SID\" 2>&1); RC=$?; echo \"$OUT\"; ")
        .append("if [ $RC -ne 0 ]; then pm install-abandon \"$SID\" >/dev/null 2>&1; fi; ");
    }
-   cmd.append("rm -rf ").append(shellQuote(stage)).append("; exit ${RC:-0}");
-   String out=runSu(cmd.toString());
+   // Clean the stage in this same su call on success; on failure it
+   // stays staged for the retry, rootInstallSync cleans up at the end.
+   cmd.append("case \"$OUT\" in *[Ss]uccess*) rm -rf ").append(shellQuote(stage))
+      .append(";; esac; exit ${RC:-0}");
+   String out=runSuLive(cmd.toString());
    boolean ok=out.toLowerCase(Locale.ROOT).contains("success")
      &&!out.toLowerCase(Locale.ROOT).contains("failure");
    phase(ok?"installed ✓":"root failed ✗");
    recordHistory("Root: "+j.label+" "+j.version+" — "+(ok?"installed":"FAILED: "+out.trim()));
    if(ok){handleObb(j,true);deleteSourceIfEnabled(j);
     if(p.getBoolean("dexopt",false)&&!j.pkg.equals("?")){
-     phase("dexopt "+j.pkg+"…");
-     String dx=runSu("cmd package compile -m speed -f "+shellQuote(j.pkg));
-     recordHistory("DexOpt "+j.pkg+": "+dx.trim());}}
+     // DexOpt can take minutes; it used to run before the success
+     // screen, so a finished install looked stuck on Installing.
+     final String dpkg=j.pkg;
+     new Thread(()->{try{String dx=runSu("cmd package compile -m speed -f "+shellQuote(dpkg));
+       recordHistory("DexOpt "+dpkg+": "+dx.trim());
+       runOnUiThread(()->setStatus("DexOpt done: "+dpkg));
+      }catch(Exception e){recordHistory("DexOpt "+dpkg+" failed: "+e.getMessage());}}).start();}}
    return out;
   }catch(Exception e){phase("root failed ✗ "+e.getMessage());
    recordHistory("Root: "+j.label+" — FAILED: "+e.getMessage());return "Error: "+e.getMessage();}}
@@ -1476,12 +1551,23 @@ GradientDrawable cardBg(){
     "/debug_ramdisk/su","/data/adb/magisk/magisk"})
    if(new File(c).exists()){suPath=c;return c;}
   suPath="su";return suPath;}
- String runSu(String cmd)throws Exception{
+ String runSu(String cmd)throws Exception{return runSu(cmd,false);}
+ String runSuLive(String cmd)throws Exception{return runSu(cmd,true);}
+ String runSu(String cmd,boolean live)throws Exception{
   ProcessBuilder pb=new ProcessBuilder(suCmd(),"-c",cmd);pb.redirectErrorStream(true);
   java.lang.Process pr=pb.start();
   final byte[][] holder=new byte[1][];
-  Thread reader=new Thread(()->{try{holder[0]=readAll(pr.getInputStream());}
-   catch(Exception e){holder[0]=new byte[0];}});
+  Thread reader=new Thread(()->{try{
+    if(live){StringBuilder sb=new StringBuilder();
+     BufferedReader br=new BufferedReader(new InputStreamReader(pr.getInputStream(),"UTF-8"));
+     String line;while((line=br.readLine())!=null){sb.append(line).append("\n");
+      String t=line.trim();
+      if(t.startsWith("writing part")||t.startsWith("installing with Android")
+        ||t.startsWith("verifier paused")||t.startsWith("session "))
+       phase(t+"…");}
+     holder[0]=sb.toString().getBytes("UTF-8");}
+    else holder[0]=readAll(pr.getInputStream());
+   }catch(Exception e){holder[0]=new byte[0];}});
   reader.start();
   if(!pr.waitFor(180,java.util.concurrent.TimeUnit.SECONDS)){
    try{pr.destroyForcibly();}catch(Exception ignored){}
@@ -1590,7 +1676,7 @@ GradientDrawable cardBg(){
          finishJob(j,false,"✗ Install failed: "+j.label+" — "
           +installErrorHelp(p.getString("last_session_msg","")));}
         done=true;break;}
-       Thread.sleep(1000);}
+       Thread.sleep(250);}
       if(!done){fail++;failedJobs.add(j);runOnUiThread(()->setStatus("Batch: timed out waiting for "+j.label+" — moving on."));
        finishJob(j,false,"✗ Timed out waiting for Android: "+j.label);}
      }catch(Exception e){fail++;failedJobs.add(j);runOnUiThread(()->setStatus("Batch failed "+j.label+": "+e.getMessage()));
@@ -2121,7 +2207,7 @@ GradientDrawable cardBg(){
    toggle(b,"Grant all runtime permissions (-g)","grant_perms",false,"App never prompts for runtime permissions.");
    toggle(b,"Bypass low target SDK block","bypass_low_target",false,"Android 14+ root flag; ignored below 14.");
    toggle(b,"Install for all users (--user all)","all_users",false,"Every Android user/profile on the device.");
-   toggle(b,"Package verification","verification",true,"Off adds --skip-verification in Root mode.");
+   toggle(b,"Package verification","verification",false,"Off (default, fast): Root skips the Play Protect scan wait (--skip-verification first try). On: verified first — can sit on Installing for a while, then auto-retries past a block.");
    toggle(b,"Don't kill running app (--dont-kill)","dont_kill",false,"Root flag; update without force-stopping first where ROM allows.");
    toggle(b,"Instant app (--instant)","instant_app",false,"Root flag; ephemeral install.");
    toggle(b,"Force queryable (--force-queryable)","force_queryable",false,"Root flag; other apps can see this package.");
@@ -2627,7 +2713,7 @@ GradientDrawable cardBg(){
    doInstall(j,sel,state,prog,openBtn);});
   applyPoppins(sheet);d.setContentView(sheet);centerDialog(d,0.94f,j.parts.size()>1?0.88f:0.80f);
   d.show();
-  if(autoStart)handler.postDelayed(()->{if(d.isShowing())install.performClick();},700);
+  if(autoStart)handler.postDelayed(()->{if(d.isShowing())install.performClick();},250);
  }
  // ---------- ROM / system update (v3.5.2) ----------
  // Opening a Resurrection Remix (or other) ROM zip lands here, never in
@@ -2638,7 +2724,7 @@ GradientDrawable cardBg(){
  //    the payload_properties headers. Writes the INACTIVE slot only;
  //    reboot is a separate confirmed step, never automatic. This is the
  //    same engine recovery sideload uses; proven mechanism, but not yet
- //    proven on Cali's exact RR build — the log shows everything.
+ //    proven on Vincent's exact RR build — the log shows everything.
  //  - Recovery zip: stage to Download/SleekROM, write an
  //    OpenRecoveryScript if TWRP is detected, then confirmed reboot to
  //    recovery with exact tap instructions. Best-effort: RR/Lineage

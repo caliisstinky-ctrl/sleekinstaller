@@ -1,5 +1,5 @@
 package com.sleekinstallerreborn.app;
-// Sleek Installer v3.6.0 — Sleek glass redo + XAPK manifest support.
+// Sleek Installer v3.6.2 — category UI polish (Settings/Apps/History/Home).
 // — original code/art. v3.5.3 audit finish:
 // centered dialog, Poppins Regular only, deduped/wired settings,
 // queue/toast/notification on every terminal path. Organization inspired by public
@@ -11,7 +11,7 @@ import java.io.*;import java.util.*;import java.util.zip.*;import java.security.
 import org.json.*;
 
 public class MainActivity extends Activity{
- static final String VER="v3.6.0";
+ static final String VER="v3.6.2";
  static final String[] THEMES={"Sleek","Phantom Violet AMOLED","Nuage Serif Mono","Grid Glass","Terminal","Text List","Neutral Dark","Midnight Blue","Ember Dark"};
  SharedPreferences p; LinearLayout root,content; TextView status;
  Handler handler=new Handler(Looper.getMainLooper()); int hue=0,tab=0,subTab=0;
@@ -282,6 +282,40 @@ GradientDrawable cardBg(){
  Button smallBtn(String s,boolean primary){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextSize(12);b.setTypeface(poppins(true));
   b.setTextColor(primary?0xFFFFFFFF:TEXT);b.setSingleLine(false);b.setEllipsize(null);b.setElevation(0);b.setBackground(pillState(primary));b.setTextColor(btnTextState(primary));b.setPadding(dp(14),dp(9),dp(14),dp(9));b.setMinimumWidth(0);b.setMinWidth(0);b.setMinHeight(dp(42));
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(dp(4),dp(4),dp(4),dp(4));b.setLayoutParams(lp);return b;}
+ // Category tile: icon chip + name + plain desc + count. Selected =
+ // pink-violet gradient; unselected = glass with accent edge. Used for
+ // Settings, Apps, History and Home categories so every category in the
+ // app looks and behaves the same (Jan 2 polish).
+ LinearLayout categoryTile(String icon,String title,String desc,String count,boolean selected){
+  LinearLayout t=new LinearLayout(this);t.setOrientation(LinearLayout.VERTICAL);
+  t.setPadding(dp(14),dp(13),dp(14),dp(13));t.setMinimumHeight(dp(104));
+  if(selected){GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+    SLEEK?new int[]{PINK,ACC}:new int[]{0xFF4C1D95,0xFF6D28D9});
+   g.setCornerRadius(dp(SLEEK?22:16));t.setBackground(g);}
+  else t.setBackground(glassBg(22));
+  LinearLayout top=new LinearLayout(this);top.setOrientation(LinearLayout.HORIZONTAL);
+  top.setGravity(Gravity.CENTER_VERTICAL);
+  TextView ic=tv(icon,16,selected?0xFFFFFFFF:ACC,true);ic.setGravity(Gravity.CENTER);
+  ic.setBackground(glassBg(999));ic.setPadding(dp(8),dp(5),dp(8),dp(5));
+  top.addView(ic);
+  TextView ct=tv(count,11,selected?0xFFFFFFFF:PINK,true);ct.setGravity(Gravity.END);
+  top.addView(ct,new LinearLayout.LayoutParams(0,-2,1));t.addView(top);
+  TextView ti=tv(title,14,TEXT,true);ti.setPadding(0,dp(9),0,0);
+  ti.setMaxLines(1);ti.setEllipsize(android.text.TextUtils.TruncateAt.END);t.addView(ti);
+  TextView de=tv(desc,11,selected?0xF2FFFFFF:MUT,false);de.setPadding(0,dp(2),0,0);
+  de.setMaxLines(2);de.setEllipsize(android.text.TextUtils.TruncateAt.END);t.addView(de);
+  return t;}
+ // Two-column category grid. tiles.length may be odd; last row pads.
+ void categoryGrid(LinearLayout parent,LinearLayout[] tiles){
+  for(int i=0;i<tiles.length;i+=2){
+   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+   for(int k=i;k<Math.min(i+2,tiles.length);k++){
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+    lp.setMargins(k==i?0:dp(5),0,k==i?dp(5):0,dp(10));
+    tiles[k].setLayoutParams(lp);row.addView(tiles[k]);}
+   if(i+1>=tiles.length){View sp=new View(this);
+    sp.setLayoutParams(new LinearLayout.LayoutParams(0,1,1));row.addView(sp);}
+   parent.addView(row);}}
  LinearLayout card(String title){LinearLayout c=new LinearLayout(this);c.setOrientation(LinearLayout.VERTICAL);
   c.setBackground(cardBg());c.setPadding(dp(pad()),dp(pad()),dp(pad()),dp(pad()));
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,0,0,dp(16));c.setLayoutParams(lp);
@@ -324,8 +358,8 @@ GradientDrawable cardBg(){
   hero.setGravity(Gravity.CENTER_VERTICAL);hero.setPadding(0,dp(4),0,dp(20));
   hero.addView(orbView(SLEEK?52:44));
   LinearLayout ht2=new LinearLayout(this);ht2.setOrientation(LinearLayout.VERTICAL);ht2.setPadding(dp(16),0,0,0);
-  TextView title=tv(titles[tab],26,TEXT,true);ht2.addView(title);
-  TextView sub=tv(subs[tab],13,MUT,false);sub.setPadding(0,dp(4),0,0);ht2.addView(sub);
+  TextView title=tv(titles[tab],26,TEXT,true);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);ht2.addView(title);
+  TextView sub=tv(subs[tab],13,MUT,false);sub.setPadding(0,dp(4),0,0);sub.setMaxLines(2);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);ht2.addView(sub);
   hero.addView(ht2,new LinearLayout.LayoutParams(0,-2,1));
   TextView verChip=tv(VER,11,SLEEK?PINK:ACC,true);verChip.setBackground(glassBg(999));verChip.setPadding(dp(10),dp(5),dp(10),dp(5));
   hero.addView(verChip);root.addView(hero);
@@ -356,7 +390,7 @@ GradientDrawable cardBg(){
     sel.setCornerRadius(dp(SLEEK?999:14));item.setBackground(sel);}
    TextView ic=tv(icons[i],18,TEXT,true);ic.setGravity(Gravity.CENTER);item.addView(ic);
    if(labels){TextView lb=tv(names[i],10,tab==i?TEXT:MUT,tab==i);lb.setGravity(Gravity.CENTER);item.addView(lb);}
-   if(i==1&&!queue.isEmpty()){TextView badge=tv(queue.size()+"",9,PINK,true);badge.setGravity(Gravity.CENTER);item.addView(badge);}
+   {TextView badge=tv(i==1&&!queue.isEmpty()?queue.size()+"":" ",9,tab==i?0xFFFFFFFF:PINK,true);badge.setGravity(Gravity.CENTER);item.addView(badge);}
    item.setOnClickListener(v->{haptic(v);tab=idx;build();});
    item.setOnLongClickListener(v->{haptic(v);showCustomizeMenu();return true;});
    bar.addView(item,new LinearLayout.LayoutParams(0,-2,1));}
@@ -438,14 +472,17 @@ GradientDrawable cardBg(){
    Button tb=btn("Make Sleek the default installer",true);
    tb.setOnClickListener(v->takeoverFlow());dc.addView(tb);}
   LinearLayout pk=card("Install a package");
-  Button b1=btn("Browse packages — APK / APKS / APKM / XAPK",true);
-  b1.setOnClickListener(v->pickFiles(true));pk.addView(b1);
-  LinearLayout prow=new LinearLayout(this);prow.setOrientation(LinearLayout.HORIZONTAL);
-  Button b0=smallBtn("Find in Downloads",false);
-  b0.setOnClickListener(v->findPackages());prow.addView(b0);
-  Button b2=smallBtn("Browse all files",false);
-  b2.setOnClickListener(v->pickFiles(false));prow.addView(b2);
-  pk.addView(prow);
+  pk.addView(tv("Pick a category — Sleek sniffs the file content, so renamed bundles still open.",12,MUT,false));
+  LinearLayout[] homeCats={
+   categoryTile("▣","Packages","APK · APKS · APKM · XAPK","›",true),
+   categoryTile("↓","Downloads","Find packages already downloaded","›",false),
+   categoryTile("▤","All files","Any file, any name or extension","›",false),
+   categoryTile("▦","Queue",queue.isEmpty()?"Batch installs, in order":"Batch installs waiting",queue.size()+"",false)};
+  homeCats[0].setOnClickListener(v->{haptic(v);pickFiles(true);});
+  homeCats[1].setOnClickListener(v->{haptic(v);findPackages();});
+  homeCats[2].setOnClickListener(v->{haptic(v);pickFiles(false);});
+  homeCats[3].setOnClickListener(v->{haptic(v);tab=1;build();});
+  categoryGrid(pk,homeCats);
   if(!queue.isEmpty()){Button b3=btn("Open queue ("+queue.size()+")",false);
    b3.setOnClickListener(v->{tab=1;build();});pk.addView(b3);}
   pk.addView(tv("Patched apps install as-is — Sleek never modifies or re-signs your file; if the original is installed, Sleek will tell you to uninstall it first. Or open a package from any file manager and choose Sleek Installer → Always.",12,MUT,false));
@@ -1755,31 +1792,49 @@ GradientDrawable cardBg(){
 
  // ---------- Apps manager / extractor ----------
  void appsTab(){
+  // Category-first Apps (v3.6.2): one full app list cached once, then
+  // category + search filter it in place — switching categories is
+  // instant, counts are real, and Disabled includes system-disabled
+  // apps (the old chip row hid them and squeezed 5 buttons into a row).
+  String chip=p.getString("app_chip","All");
   LinearLayout c=card("Installed apps");
-  c.addView(tv("Inspect, extract (APK/APKS to Downloads), open settings, or uninstall. Extraction is a plain copy of the installed base/splits.",13,MUT,false));
+  c.addView(tv("Tap an app for details. Extract copies its APK/APKS to Downloads.",13,MUT,false));
   EditText search=new EditText(this);search.setBackground(glassBg(20));search.setPadding(dp(16),dp(14),dp(16),dp(14));
-  search.setHint("Filter by name or package");search.setText(appFilter);search.setTextColor(TEXT);search.setHintTextColor(MUT);
-  search.setSingleLine(true);c.addView(search);
+  search.setHint("Search name or package");search.setText(appFilter);search.setTextColor(TEXT);search.setHintTextColor(MUT);
+  search.setSingleLine(true);search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+  search.setOnEditorActionListener((v,a,e)->{appFilter=search.getText().toString().trim().toLowerCase(Locale.ROOT);buildKeepScroll();return true;});
+  c.addView(search);
   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
-  Button go=smallBtn("Filter",true);go.setOnClickListener(v->{appFilter=search.getText().toString().trim().toLowerCase(Locale.ROOT);build();});row.addView(go);
-  Button sys=smallBtn(showSystemApps?"Hide system":"Show system",false);
-  sys.setOnClickListener(v->{showSystemApps=!showSystemApps;appCache=null;build();});row.addView(sys);
+  Button go=smallBtn("Search",true);go.setOnClickListener(v->{appFilter=search.getText().toString().trim().toLowerCase(Locale.ROOT);buildKeepScroll();});row.addView(go);
+  Button clr=smallBtn("Clear",false);clr.setEnabled(!appFilter.isEmpty());
+  clr.setOnClickListener(v->{appFilter="";buildKeepScroll();});row.addView(clr);
   c.addView(row);
-  choice(c,"Sort apps","app_sort",new String[]{"Name","Size","Installed date"},"Name");
-  LinearLayout chips=new LinearLayout(this);chips.setOrientation(LinearLayout.HORIZONTAL);
+  // counts from the full cache; "…" until first load finishes
+  int[] counts=new int[4];
+  if(appCache!=null)for(ApplicationInfo ai:appCache){counts[0]++;
+   if((ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0)counts[2]++;else counts[1]++;
+   if(!ai.enabled)counts[3]++;}
   String[] chipNames={"All","User","System","Disabled"};
-  for(String cn:chipNames){Button cb=smallBtn(cn,p.getString("app_chip","All").equals(cn));
-   cb.setOnClickListener(v->{p.edit().putString("app_chip",cn).apply();
-    showSystemApps=cn.equals("System")||cn.equals("All");appCache=null;build();});chips.addView(cb);}
-  Button dirB=smallBtn(p.getBoolean("app_sort_desc",false)?"Descending ↓":"Ascending ↑",false);
+  String[] chipIcons={"▣","◎","⬢","⊘"};
+  String[] chipDesc={"Every installed app","Apps you installed","Built into the ROM","Turned off apps"};
+  LinearLayout[] tiles=new LinearLayout[4];
+  for(int i=0;i<4;i++){final String cn=chipNames[i];
+   tiles[i]=categoryTile(chipIcons[i],cn,chipDesc[i],
+    appCache==null?"…":counts[i]+"",chip.equals(cn));
+   tiles[i].setOnClickListener(v->{haptic(v);
+    p.edit().putString("app_chip",cn).apply();buildKeepScroll();});}
+  c.addView(eyebrow("Category"));
+  categoryGrid(c,tiles);
+  choice(c,"Sort apps","app_sort",new String[]{"Name","Size","Installed date"},"Name");
+  LinearLayout dirRow=new LinearLayout(this);dirRow.setOrientation(LinearLayout.HORIZONTAL);
+  Button dirB=smallBtn(p.getBoolean("app_sort_desc",false)?"Descending ↓ — tap for ascending":"Ascending ↑ — tap for descending",false);
   dirB.setOnClickListener(v->{p.edit().putBoolean("app_sort_desc",!p.getBoolean("app_sort_desc",false)).apply();
-   appCache=null;build();});chips.addView(dirB);c.addView(chips);
-  if(appCache==null){c.addView(tv("Loading apps…",13,MUT,false));
-   new Thread(()->{List<ApplicationInfo> all=getPackageManager().getInstalledApplications(0);
-    List<ApplicationInfo> out=new ArrayList<>();
-    for(ApplicationInfo ai:all){
-     boolean isSys=(ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0;
-     if(isSys&&!showSystemApps)continue;out.add(ai);}
+   appCache=null;buildKeepScroll();});dirRow.addView(dirB);c.addView(dirRow);
+  if(appCache==null){LinearLayout lc=card(null);
+   lc.addView(tv("Loading apps…",14,TEXT,true));
+   lc.addView(tv("Reading the full installed list once — categories and search then filter instantly.",12,MUT,false));
+   new Thread(()->{List<ApplicationInfo> out=new ArrayList<>(
+     getPackageManager().getInstalledApplications(0));
     String sort=p.getString("app_sort","Name");
     if(sort.equals("Size"))Collections.sort(out,(a,b)->Long.compare(new File(b.sourceDir).length(),new File(a.sourceDir).length()));
     else if(sort.equals("Installed date"))Collections.sort(out,(a,b)->{
@@ -1788,39 +1843,72 @@ GradientDrawable cardBg(){
      return Long.compare(tb,ta);});
     else Collections.sort(out,(a,b)->String.valueOf(getPackageManager().getApplicationLabel(a))
      .compareToIgnoreCase(String.valueOf(getPackageManager().getApplicationLabel(b))));
-    String chip=p.getString("app_chip","All");
-    if(chip.equals("User"))out.removeIf(ai->(ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0);
-    else if(chip.equals("System"))out.removeIf(ai->(ai.flags&ApplicationInfo.FLAG_SYSTEM)==0);
-    else if(chip.equals("Disabled"))out.removeIf(ai->ai.enabled);
     if(p.getBoolean("app_sort_desc",false))Collections.reverse(out);
-    appCache=out;runOnUiThread(()->{if(tab==2)build();});}).start();return;}
-  int shown=0;
+    appCache=out;runOnUiThread(()->{if(tab==2)buildKeepScroll();});}).start();return;}
+  // filter copy: category, then search
+  List<ApplicationInfo> shownList=new ArrayList<>();
   for(ApplicationInfo ai:appCache){
+   boolean isSys=(ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0;
+   if(chip.equals("User")&&isSys)continue;
+   if(chip.equals("System")&&!isSys)continue;
+   if(chip.equals("Disabled")&&ai.enabled)continue;
+   if(!appFilter.isEmpty()){
+    String label=String.valueOf(getPackageManager().getApplicationLabel(ai));
+    if(!label.toLowerCase(Locale.ROOT).contains(appFilter)
+      &&!ai.packageName.toLowerCase(Locale.ROOT).contains(appFilter))continue;}
+   shownList.add(ai);}
+  LinearLayout head=card(null);
+  head.addView(tv(chip+"  •  "+shownList.size()+" apps"
+   +(appFilter.isEmpty()?"":"  •  “"+appFilter+"”"),15,TEXT,true));
+  head.addView(tv(shownList.size()>60
+   ?"Showing the first 60 — search above to narrow it down."
+   :"Sorted by "+p.getString("app_sort","Name").toLowerCase(Locale.ROOT)
+    +(p.getBoolean("app_sort_desc",false)?", descending.":", ascending."),12,MUT,false));
+  if(shownList.isEmpty()){LinearLayout ec=card(null);
+   ec.addView(tv("No apps match",15,TEXT,true));
+   ec.addView(tv(appFilter.isEmpty()
+    ?"Nothing in the "+chip+" category on this device."
+    :"No "+chip.toLowerCase(Locale.ROOT)+" app matches “"+appFilter+"”. Clear the search or pick another category.",13,MUT,false));
+   if(!appFilter.isEmpty()){Button cb=btn("Clear search",true);
+    cb.setOnClickListener(v->{appFilter="";buildKeepScroll();});ec.addView(cb);}
+   return;}
+  int shown=0;
+  for(ApplicationInfo ai:shownList){
+   if(++shown>60)break;
    String label=String.valueOf(getPackageManager().getApplicationLabel(ai));
-   if(!appFilter.isEmpty()&&!label.toLowerCase(Locale.ROOT).contains(appFilter)
-      &&!ai.packageName.toLowerCase(Locale.ROOT).contains(appFilter))continue;
-   if(++shown>60){c.addView(tv("Showing the first 60 matching apps. Use the filter above to narrow the list.",12,MUT,false));break;}
    LinearLayout ac=card(null);
    String ver="?";try{ver=getPackageManager().getPackageInfo(ai.packageName,0).versionName;}catch(Exception e){}
+   boolean isSys=(ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0;
    LinearLayout ah=new LinearLayout(this);ah.setOrientation(LinearLayout.HORIZONTAL);ah.setGravity(Gravity.CENTER_VERTICAL);
    ImageView aiv=new ImageView(this);try{aiv.setImageDrawable(ai.loadIcon(getPackageManager()));}catch(Exception e){}
-   ah.addView(aiv,new LinearLayout.LayoutParams(dp(42),dp(42)));
-   LinearLayout at=new LinearLayout(this);at.setOrientation(LinearLayout.VERTICAL);at.setPadding(dp(10),0,0,0);
-   at.addView(tv(label+"  "+ver,15,TEXT,true));
-   at.addView(tv(ai.packageName+" • SDK "+ai.targetSdkVersion+" • "+fmtSize(new File(ai.sourceDir).length())
-    +((ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0?" • system":""),12,MUT,false));
-   ah.addView(at,new LinearLayout.LayoutParams(0,-2,1));ac.addView(ah);
+   aiv.setBackground(glassBg(16));aiv.setPadding(dp(5),dp(5),dp(5),dp(5));
+   ah.addView(aiv,new LinearLayout.LayoutParams(dp(46),dp(46)));
+   LinearLayout at=new LinearLayout(this);at.setOrientation(LinearLayout.VERTICAL);at.setPadding(dp(12),0,0,0);
+   TextView lt=tv(label,15,TEXT,true);lt.setMaxLines(1);
+   lt.setEllipsize(android.text.TextUtils.TruncateAt.END);at.addView(lt);
+   TextView pt=tv(ai.packageName,12,MUT,false);pt.setMaxLines(1);
+   pt.setEllipsize(android.text.TextUtils.TruncateAt.END);at.addView(pt);
+   int splits=ai.splitSourceDirs==null?0:ai.splitSourceDirs.length;
+   at.addView(tv(ver+"  •  SDK "+ai.targetSdkVersion+"  •  "+fmtSize(new File(ai.sourceDir).length())
+    +(splits>0?"  •  "+splits+" splits":""),12,MUT,false));
+   ah.addView(at,new LinearLayout.LayoutParams(0,-2,1));
+   TextView badge=tv(!ai.enabled?"Disabled":isSys?"System":"User",10,
+    !ai.enabled?WARN:isSys?ACC:OK,true);
+   badge.setBackground(glassBg(999));badge.setPadding(dp(9),dp(4),dp(9),dp(4));
+   ah.addView(badge);ac.addView(ah);
    ac.setOnLongClickListener(v->{haptic(v);showAppSheet(ai,label);return true;});
    ac.setOnClickListener(v->showAppSheet(ai,label));
-   LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);
-   Button det=smallBtn("Details",false);det.setOnClickListener(v->showInstalledDetails(ai));r.addView(det);
-   Button ext=smallBtn("Extract",false);ext.setOnClickListener(v->extractApp(ai));r.addView(ext);
+   LinearLayout r1=new LinearLayout(this);r1.setOrientation(LinearLayout.HORIZONTAL);
+   r1.setPadding(0,dp(8),0,0);
+   Button det=smallBtn("Details",false);det.setOnClickListener(v->showInstalledDetails(ai));r1.addView(det);
+   Button ext=smallBtn("Extract",false);ext.setOnClickListener(v->extractApp(ai));r1.addView(ext);
+   ac.addView(r1);
+   LinearLayout r2=new LinearLayout(this);r2.setOrientation(LinearLayout.HORIZONTAL);
    Button info=smallBtn("App info",false);
-   info.setOnClickListener(v->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+ai.packageName)));}catch(Exception e){setStatus(e.getMessage());}});r.addView(info);
-   Button un=smallBtn("Uninstall",false);
-   un.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+ai.packageName)));}catch(Exception e){setStatus(e.getMessage());}});r.addView(un);
-   ac.addView(r);}
-  if(shown==0)c.addView(tv("No apps match.",13,MUT,false));
+   info.setOnClickListener(v->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+ai.packageName)));}catch(Exception e){setStatus(e.getMessage());}});r2.addView(info);
+   Button un=smallBtn("Uninstall",false);un.setTextColor(PINK);
+   un.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+ai.packageName)));}catch(Exception e){setStatus(e.getMessage());}});r2.addView(un);
+   ac.addView(r2);}
  }
  void showInstalledDetails(ApplicationInfo ai){
   try{PackageInfo pi=getPackageManager().getPackageInfo(ai.packageName,pmFlags());
@@ -2210,15 +2298,28 @@ GradientDrawable cardBg(){
    public void onTextChanged(CharSequence a,int b,int c,int d){render[0].run();}
    public void afterTextChanged(android.text.Editable a){}});
   render[0].run();
-  Button cust=btn("Customize look",false);cust.setOnClickListener(v->showCustomizeMenu());sc.addView(cust);
-  HorizontalScrollView hsv=new HorizontalScrollView(this);hsv.setHorizontalScrollBarEnabled(false);
-  LinearLayout subs=new LinearLayout(this);subs.setOrientation(LinearLayout.HORIZONTAL);hsv.addView(subs);
-  LinearLayout.LayoutParams hlp=new LinearLayout.LayoutParams(-1,-2);hlp.setMargins(0,dp(4),0,dp(12));
-  hsv.setLayoutParams(hlp);content.addView(hsv);
+  if(!p.getString("settings_query","").isEmpty()){
+   Button clrS=btn("Clear search",false);
+   clrS.setOnClickListener(v->{p.edit().putString("settings_query","").apply();buildKeepScroll();});
+   sc.addView(clrS);}
+  // Categories as a visible 2-column grid (v3.6.2): icon, name, what is
+  // inside, and a real setting count — no hidden sideways scroll.
+  LinearLayout catCard=card(null);
+  catCard.addView(eyebrow("Categories"));
   String[] names={"Authorizer","Install options","Appearance","Safety","Queue","Profiles"};
-  for(int i=0;i<names.length;i++){final int idx=i;Button b=smallBtn(names[i],subTab==i);
-   {LinearLayout.LayoutParams blp2=new LinearLayout.LayoutParams(-2,-2);blp2.setMargins(0,0,dp(8),0);b.setLayoutParams(blp2);}
-   b.setOnClickListener(v->{subTab=idx;build();});subs.addView(b);}
+  String[] catIcons={"◉","▣","◐","✓","▦","◎"};
+  String[] catDesc={"Root, session, default installer","Flags and install metadata",
+   "Theme, dialog, navigation","Scan, blocks, blacklist",
+   "Batch installs and cleanup","Saved setups, backup, reset"};
+  int[] catCounts=new int[6];
+  for(String[] e:SET_INDEX)catCounts[Integer.parseInt(e[1])]++;
+  LinearLayout[] catTiles=new LinearLayout[6];
+  for(int i=0;i<6;i++){final int idx=i;
+   catTiles[i]=categoryTile(catIcons[i],names[i],catDesc[i],
+    catCounts[i]+" settings",subTab==i);
+   catTiles[i].setOnClickListener(v->{haptic(v);subTab=idx;buildKeepScroll();});}
+  categoryGrid(catCard,catTiles);
+  catCard.addView(tv("Showing: "+names[subTab]+" — "+catDesc[subTab]+".",12,MUT,false));
   if(subTab==0){
    LinearLayout a=card("Authorizer & presentation");
    section(a,"Authorizer","Privilege backend for installs. Profile authorizer follows this unless overridden.");
@@ -2461,18 +2562,60 @@ GradientDrawable cardBg(){
   }catch(Exception e){runOnUiThread(()->setStatus("Import failed: "+e.getMessage()));}}).start();}
 
  // ---------- History ----------
+ String historyCategory(String line){
+  String l=line.toLowerCase(Locale.ROOT);
+  if(l.contains("extract"))return "Extracted";
+  if(l.contains("fail")||l.contains("blocked")||l.contains("error")
+    ||l.contains("not verified")||l.contains("denied"))return "Failed";
+  if(l.contains("install")||l.contains("update")||l.contains("downgrad")
+    ||l.contains("reinstall")||l.contains(" ok"))return "Installed";
+  return "Other";}
  void historyTab(){
-  LinearLayout c=card("Install history (last 100)");
   String h=p.getString("history","");
-  if(h.trim().isEmpty())c.addView(tv("No installs yet.",14,MUT,false));
-  else for(String line:h.split("\n"))if(!line.trim().isEmpty())
-   c.addView(tv(historyLine(line),13,TEXT,false));
-  if(!h.trim().isEmpty()){LinearLayout row=new LinearLayout(this);
+  List<String> lines=new ArrayList<>();
+  for(String line:h.split("\n"))if(!line.trim().isEmpty())lines.add(line);
+  String chip=p.getString("history_chip","All");
+  LinearLayout c=card("Install history");
+  c.addView(tv(lines.isEmpty()?"Nothing yet — installs, failures and extractions land here."
+   :lines.size()+" records, newest first. Pick a category to filter.",13,MUT,false));
+  String[] cats={"All","Installed","Failed","Extracted","Other"};
+  String[] catIcons={"▤","✓","⚠","↓","◎"};
+  String[] catDesc={"Every record","Installs and updates","Failures and blocks",
+   "APK/APKS extractions","Takeover, profiles, misc"};
+  LinearLayout[] tiles=new LinearLayout[cats.length];
+  for(int i=0;i<cats.length;i++){final String cn=cats[i];int n=0;
+   for(String line:lines)if(cn.equals("All")||historyCategory(line).equals(cn))n++;
+   tiles[i]=categoryTile(catIcons[i],cn,catDesc[i],n+"",chip.equals(cn));
+   tiles[i].setOnClickListener(v->{haptic(v);
+    p.edit().putString("history_chip",cn).apply();buildKeepScroll();});}
+  c.addView(eyebrow("Category"));
+  categoryGrid(c,tiles);
+  List<String> shownLines=new ArrayList<>();
+  for(String line:lines)if(chip.equals("All")||historyCategory(line).equals(chip))shownLines.add(line);
+  LinearLayout list=card(chip+"  •  "+shownLines.size());
+  if(shownLines.isEmpty())list.addView(tv(lines.isEmpty()
+   ?"No installs yet. Pick a package on Home to get started."
+   :"Nothing in "+chip+" yet.",13,MUT,false));
+  for(String line:shownLines){
+   String cat=historyCategory(line);
+   LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.HORIZONTAL);
+   r.setGravity(Gravity.CENTER_VERTICAL);r.setPadding(0,dp(8),0,dp(8));
+   TextView dot=tv(cat.equals("Failed")?"⚠":cat.equals("Extracted")?"↓":"✓",13,
+    cat.equals("Failed")?PINK:cat.equals("Extracted")?ACC:OK,true);
+   dot.setBackground(glassBg(999));dot.setPadding(dp(8),dp(4),dp(8),dp(4));
+   dot.setGravity(Gravity.CENTER);r.addView(dot);
+   TextView t=tv(historyLine(line),13,TEXT,false);t.setPadding(dp(12),0,0,0);
+   r.addView(t,new LinearLayout.LayoutParams(0,-2,1));
+   r.setOnLongClickListener(v->{haptic(v);copyText("history entry",historyLine(line));return true;});
+   list.addView(r);divider(list);}
+  if(!lines.isEmpty()){LinearLayout row=new LinearLayout(this);
    row.setOrientation(LinearLayout.HORIZONTAL);
    Button cp=smallBtn("Copy history",false);cp.setOnClickListener(v->copyText("history",h));row.addView(cp);
-   Button clear=smallBtn("Clear history",false);
-   clear.setOnClickListener(v->{p.edit().remove("history").apply();build();});row.addView(clear);
-   c.addView(row);}
+   Button clear=smallBtn("Clear history",false);clear.setTextColor(PINK);
+   clear.setOnClickListener(v->confirmSheet("Clear history?",
+    "Remove all "+lines.size()+" history records? Installed apps and files are not touched.",
+    "Clear history",()->{p.edit().remove("history").apply();build();setStatus("History cleared.");}));
+   row.addView(clear);list.addView(row);}
   LinearLayout a=card("About");
   a.addView(tv("Sleek Installer "+VER+" • by Cali\nFormats: APK, APKS, APKM, XAPK, APK+, ZIP, OBB\n"
    +"Engines: PackageInstaller session, Root pm; Shizuku/Dhizuku detection gated (APIs not bundled)\n"

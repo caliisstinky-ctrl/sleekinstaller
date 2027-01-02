@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")"
 SDK=$HOME/workspace/android-sdk; BT=$SDK/build-tools/34.0.0; JAR=$SDK/platforms/android-34/android.jar
 export JAVA_HOME=$HOME/workspace/jdk/current; export PATH=$JAVA_HOME/bin:$PATH
-OUT=$HOME/workspace/your_files/sleek-installer-v3.6.2.apk
+OUT=$HOME/workspace/your_files/sleek-installer-v3.6.3.apk
 rm -rf build; mkdir -p build/classes build/gen
 $BT/aapt2 compile --dir res -o build/res.zip
 $BT/aapt2 link -o build/unsigned.apk -I $JAR --manifest AndroidManifest.xml -A assets build/res.zip --java build/gen

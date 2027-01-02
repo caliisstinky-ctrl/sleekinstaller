@@ -1,5 +1,6 @@
 package com.sleekinstallerreborn.app;
-// Sleek Installer v3.5.5 — original code/art. v3.5.3 audit finish:
+// Sleek Installer v3.6.0 — Sleek glass redo + XAPK manifest support.
+// — original code/art. v3.5.3 audit finish:
 // centered dialog, Poppins Regular only, deduped/wired settings,
 // queue/toast/notification on every terminal path. Organization inspired by public
 // InstallerX Revived + Universal Installer feature lists; nothing copied.
@@ -10,7 +11,7 @@ import java.io.*;import java.util.*;import java.util.zip.*;import java.security.
 import org.json.*;
 
 public class MainActivity extends Activity{
- static final String VER="v3.5.8";
+ static final String VER="v3.6.0";
  static final String[] THEMES={"Sleek","Phantom Violet AMOLED","Nuage Serif Mono","Grid Glass","Terminal","Text List","Neutral Dark","Midnight Blue","Ember Dark"};
  SharedPreferences p; LinearLayout root,content; TextView status;
  Handler handler=new Handler(Looper.getMainLooper()); int hue=0,tab=0,subTab=0;
@@ -38,7 +39,7 @@ public class MainActivity extends Activity{
  Job queueFind(Uri uri,String sha){for(Job q:queue){
    if(uri!=null&&q.uri!=null&&q.uri.toString().equals(uri.toString()))return q;
    if(sha!=null&&!sha.isEmpty()&&sha.equals(q.sha))return q;}return null;}
- // Success ALWAYS leaves the queue (Vincent, Dec 30) — match by identity,
+ // Success ALWAYS leaves the queue (Cali, Dec 30) — match by identity,
  // URI, SHA, or same package+versionCode, not just object identity: the
  // sheet job, a restored job and a duplicate entry can be different
  // objects for the same file, and identity-only removal left it queued.
@@ -67,14 +68,14 @@ public class MainActivity extends Activity{
     if((lt>q.queuedAt||q.restored)&&q.installedCode==q.versionCode&&q.versionCode!=0){
      queue.remove(q);changed=true;}}}
   if(changed)saveQueueUris();}
- static class Part{String name;File file;long size;boolean selected=true,obb=false;
+ static class Part{String name;File file;long size;boolean selected=true,obb=false,base=false;String obbPath="";
   String splitName=null,pkg="",signer="",versionName="";long versionCode=-1;}
  static class Job{Uri uri;String name="",pkg="?",label="?",version="?";List<Part> parts=new ArrayList<>();
   int targetSdk=0,minSdk=0;long versionCode=0,totalSize=0;String[] perms=new String[0];
   String sha="",signerSha="",installedVersion="",riskNotes="",inspect="",manifestStrings="";
   long installedCode=-1;int risk=0,sigMatch=-1;boolean debuggable=false,testOnly=false,downgrade=false,xposed=false;
   Drawable icon;File sourceFile;
-  RomUpdate.Info rom=null; // non-null = ROM/update zip, never queued
+  String bundleKind="APK";RomUpdate.Info rom=null; // non-null = ROM/update zip, never queued
   String lastResult="";int lastOk=-1;long lastAt=0;long queuedAt=System.currentTimeMillis();boolean restored=false; // per-item queue result
  }
  List<Job> queue=new ArrayList<>();
@@ -85,7 +86,7 @@ public class MainActivity extends Activity{
  boolean LOWER=false,SLEEK=true; int FONT=2; //0 serif/mono 1 mono 2 sans
  Typeface POP;
  // Poppins Regular everywhere by default — hierarchy comes from size
- // and color, never a heavier weight (Vincent, Dec 30).
+ // and color, never a heavier weight (Cali, Dec 30).
  Typeface poppins(boolean bold){if(POP==null){try{
    POP=getResources().getFont(R.font.poppins_regular);
   }catch(Exception e){POP=Typeface.SANS_SERIF;}}
@@ -128,6 +129,7 @@ public class MainActivity extends Activity{
   // verification turns verified-first back on.
   if(!p.getBoolean("fast_root_v358",false))
    p.edit().putBoolean("verification",false).putBoolean("fast_root_v358",true).apply();
+  if(!p.getBoolean("sleek_glass_v360",false))p.edit().putString("theme","Sleek").putString("ui_style","Phantom Glass").putString("accent","Preset").putBoolean("glass",true).putBoolean("floating_bar",true).putBoolean("sleek_glass_v360",true).apply();
   applyTheme();build();
   if(Build.VERSION.SDK_INT>=33)try{requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},1);}catch(Exception e){}
   if(b==null)handleIntent(getIntent());restoreQueue();cleanupCache();}
@@ -193,14 +195,13 @@ GradientDrawable cardBg(){
   boolean phantomGlass=uiStyle().startsWith("Phantom");
   boolean miuix=uiStyle().startsWith("Miuix");
   int top=p.getBoolean("glass",true)?CARD:CARD2;
-  if(phantomGlass&&SLEEK)top=0xB31A0B26; // translucent glass over black
+  if(SLEEK)top=0xCC1A0B26; // translucent Sleek glass over aura
   GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-   new int[]{top,phantomGlass&&SLEEK?0x990D0618:CARD2});
+   new int[]{top,SLEEK?0xB30D0618:CARD2});
   int r=SLEEK?corner():Math.min(corner(),16);
   if(miuix)r=Math.min(r,16); // Miuix-like: tighter, flatter corners
   g.setCornerRadius(dp(r));
-  g.setStroke(Math.max(1,dp(1)),phantomGlass&&SLEEK?0x59E8B7FF
-   :SLEEK?0x33E8B7FF:((LINE&0x00FFFFFF)|0x22000000));return g;}
+  g.setStroke(Math.max(1,dp(1)),SLEEK?0x59E8B7FF:((LINE&0x00FFFFFF)|0x22000000));return g;}
  GradientDrawable glassBg(int r){GradientDrawable g=new GradientDrawable();
   if(SLEEK){g.setColor(0xCC120A24);g.setStroke(Math.max(1,dp(1)),0x2EE8B7FF);}
   else g.setColor(0x12FFFFFF);
@@ -224,7 +225,14 @@ GradientDrawable cardBg(){
    if(SLEEK){g.setColor(0xCC120A24);g.setStroke(Math.max(1,dp(1)),0x40E8B7FF);}
    else g.setColor(0x14FFFFFF);}
   g.setCornerRadius(dp(uiStyle().startsWith("Miuix")?16:SLEEK?999:14));return g;}
- GradientDrawable pageBg(){return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{BG,BG,BG2});}
+ GradientDrawable pageBg(){return new GradientDrawable(GradientDrawable.Orientation.TL_BR,SLEEK?new int[]{0xFF1B0733,0xFF000000,0xFF120A24}:new int[]{BG,BG,BG2});}
+ View auraView(){View v=new View(this){protected void onDraw(Canvas c){if(!SLEEK)return;
+   Paint pt=new Paint(Paint.ANTI_ALIAS_FLAG);float w=getWidth(),h=getHeight();
+   pt.setShader(new RadialGradient(w*.88f,h*.02f,w*.75f,new int[]{0x44FF6BCE,0x22A86BFF,0},new float[]{0f,.55f,1f},Shader.TileMode.CLAMP));
+   c.drawCircle(w*.88f,h*.02f,w*.75f,pt);
+   pt.setShader(new RadialGradient(w*.05f,h*.42f,w*.65f,new int[]{0x33A86BFF,0},new float[]{0f,1f},Shader.TileMode.CLAMP));
+   c.drawCircle(w*.05f,h*.42f,w*.65f,pt);pt.setShader(null);}};
+  v.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));return v;}
  View orbView(int size){View v=new View(this){protected void onDraw(Canvas c){
    float w=getWidth(),h=getHeight(),cx=w/2f,cy=h/2f,r=Math.min(cx,cy);
    Paint pt=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -306,7 +314,7 @@ GradientDrawable cardBg(){
   bg.setStroke(Math.max(1,dp(2)),stroke);return bg;}
  void haptic(View v){if(p.getBoolean("haptics",true))try{v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);}catch(Exception e){}}
  void build(){
-  FrameLayout frame=new FrameLayout(this);frame.setBackground(pageBg());
+  FrameLayout frame=new FrameLayout(this);frame.setBackground(pageBg());frame.addView(auraView());
   ScrollView sv=new ScrollView(this);mainScroll=sv;
   root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
   root.setPadding(dp(20),dp(28),dp(20),dp(132));sv.addView(root);frame.addView(sv);
@@ -316,7 +324,7 @@ GradientDrawable cardBg(){
   hero.setGravity(Gravity.CENTER_VERTICAL);hero.setPadding(0,dp(4),0,dp(20));
   hero.addView(orbView(SLEEK?52:44));
   LinearLayout ht2=new LinearLayout(this);ht2.setOrientation(LinearLayout.VERTICAL);ht2.setPadding(dp(16),0,0,0);
-  TextView title=tv(titles[tab],28,TEXT,true);ht2.addView(title);
+  TextView title=tv(titles[tab],26,TEXT,true);ht2.addView(title);
   TextView sub=tv(subs[tab],13,MUT,false);sub.setPadding(0,dp(4),0,0);ht2.addView(sub);
   hero.addView(ht2,new LinearLayout.LayoutParams(0,-2,1));
   TextView verChip=tv(VER,11,SLEEK?PINK:ACC,true);verChip.setBackground(glassBg(999));verChip.setPadding(dp(10),dp(5),dp(10),dp(5));
@@ -747,7 +755,7 @@ GradientDrawable cardBg(){
    File pf=new File(path);
    if(pf.canRead()){hashCopy(pf,src,md,buf);if(src.length()>0)return;}
   }
-  // Root copy (Vincent runs Root authorizer): resolved path first,
+  // Root copy (Cali runs Root authorizer): resolved path first,
   // then exact name in Download dirs, newest first.
   StringBuilder cmd=new StringBuilder();
   if(path!=null)cmd.append("cp ").append(shellQuote(path)).append(" ")
@@ -793,7 +801,7 @@ GradientDrawable cardBg(){
   if(!isZip)throw new Exception("Not an APK/archive (no ZIP signature)");
   boolean hasManifest=false,hasNestedApk=false,bundleMarker=false;
   List<String> entryNames=new ArrayList<>();
-  String romMeta=null,romProps=null,romScript=null,romBuildProp=null;
+  String romMeta=null,romProps=null,romScript=null,romBuildProp=null,xapkManifest=null;
   try(ZipFile z=new ZipFile(src)){Enumeration<? extends ZipEntry> en=z.entries();
    while(en.hasMoreElements()){ZipEntry ze=en.nextElement();
     String en2=ze.getName();String el=en2.toLowerCase(Locale.ROOT);
@@ -803,7 +811,9 @@ GradientDrawable cardBg(){
     if(el.equals("toc.pb")||el.equals("info.json")||el.equals("manifest.json"))bundleMarker=true;
     // Small text entries that identify a ROM zip (capped reads).
     try{
-     if(el.equals("payload_properties.txt")&&romProps==null)
+     if(el.equals("manifest.json")&&xapkManifest==null)
+      xapkManifest=new String(readN(z.getInputStream(ze),1048576),"UTF-8");
+     else if(el.equals("payload_properties.txt")&&romProps==null)
       romProps=new String(readN(z.getInputStream(ze),65536),"UTF-8");
      else if(el.equals("meta-inf/com/android/metadata")&&romMeta==null)
       romMeta=new String(readN(z.getInputStream(ze),65536),"UTF-8");
@@ -831,20 +841,63 @@ GradientDrawable cardBg(){
   // A patched single APK may embed .apk assets — root manifest wins unless
   // this is really a bundle. Never drop the outer APK, never modify bytes.
   if(hasManifest&&!(bundleMarker&&hasNestedApk)){Part part=new Part();part.name=j.name.replaceAll("\\.1$","");part.file=src;part.size=src.length();j.parts.add(part);}
-  else{Set<String> used=new HashSet<>();long extracted=0;int count=0;
-   try(ZipInputStream z=new ZipInputStream(new FileInputStream(src))){ZipEntry e;
-    while((e=z.getNextEntry())!=null){if(e.isDirectory())continue;
+  else{
+   // Bundle (XAPK/APKS/APKM/ZIP): random-access ZipFile extraction —
+   // reliable for stored entries + entry comments (APKPure XAPKs) and
+   // large bases, unlike streaming. XAPK manifest.json is authoritative:
+   // split_apks lists exact files + base id; expansions are OBBs.
+   String ln=j.name.toLowerCase(Locale.ROOT);
+   j.bundleKind=ln.endsWith(".xapk")?"XAPK":ln.endsWith(".apks")?"APKS":
+     ln.endsWith(".apkm")?"APKM":ln.endsWith(".apkx")?"APKX":"Bundle";
+   Map<String,String> wanted=new LinkedHashMap<>(); // entry -> id
+   Map<String,String> obbWanted=new LinkedHashMap<>();
+   if(xapkManifest!=null)try{JSONObject mj=new JSONObject(xapkManifest);
+    if(mj.has("split_apks")){j.bundleKind="XAPK";
+     JSONArray sa=mj.getJSONArray("split_apks");
+     for(int i=0;i<sa.length();i++){JSONObject o=sa.getJSONObject(i);
+      wanted.put(o.getString("file").toLowerCase(Locale.ROOT),o.optString("id",""));}}
+    if(mj.has("expansions")){JSONArray ex=mj.getJSONArray("expansions");
+     for(int i=0;i<ex.length();i++){JSONObject o=ex.getJSONObject(i);
+      String f=o.optString("file","");if(!f.isEmpty())
+       obbWanted.put(f.toLowerCase(Locale.ROOT),o.optString("install_path",""));}}
+   }catch(Exception ignored){wanted.clear();obbWanted.clear();}
+   Set<String> used=new HashSet<>();long extracted=0;int count=0;
+   long free=dir.getUsableSpace();
+   try(ZipFile z=new ZipFile(src)){Enumeration<? extends ZipEntry> en=z.entries();
+    while(en.hasMoreElements()){ZipEntry e=en.nextElement();if(e.isDirectory())continue;
      String el=e.getName().toLowerCase(Locale.ROOT);
-     if(!(el.endsWith(".apk")||el.endsWith(".obb")))continue;
+     String baseName=new File(e.getName()).getName();
+     String bl=baseName.toLowerCase(Locale.ROOT);
+     boolean isApk=bl.endsWith(".apk")||bl.endsWith(".apk.1");
+     boolean isObb=bl.endsWith(".obb");
+     if(!wanted.isEmpty()&&!wanted.containsKey(el)&&!wanted.containsKey(bl)
+        &&!obbWanted.containsKey(el)&&!obbWanted.containsKey(bl))continue;
+     if(wanted.isEmpty()&&!(isApk||isObb))continue;
      if(++count>500)throw new Exception("Too many parts in archive (>500)");
-     Part part=new Part();part.obb=el.endsWith(".obb");
-     String base=new File(e.getName()).getName();String unique=base;int k=1;
-     while(!used.add(unique.toLowerCase(Locale.ROOT)))unique=(k++)+"_"+base;
+     if(e.getSize()>0&&free>0&&extracted+e.getSize()>free)
+      throw new Exception("Not enough free space to unpack this "+j.bundleKind
+       +" ("+fmtSize(e.getSize())+" part, "+fmtSize(free)+" free). Free space and retry.");
+     Part part=new Part();part.obb=isObb||obbWanted.containsKey(el)||obbWanted.containsKey(bl);
+     String id=wanted.containsKey(el)?wanted.get(el):wanted.get(bl);
+     part.base="base".equals(id);
+     part.obbPath=obbWanted.containsKey(el)?obbWanted.get(el):
+       (obbWanted.containsKey(bl)?obbWanted.get(bl):"");
+     String unique=baseName.replaceAll("\\.1$","");int k=1;
+     while(!used.add(unique.toLowerCase(Locale.ROOT)))unique=(k++)+"_"+unique;
      part.name=unique;part.file=new File(dir,unique);
-     try(OutputStream out=new FileOutputStream(part.file)){int n;
-      while((n=z.read(buf))>0){out.write(buf,0,n);extracted+=n;
+     phase("unpacking "+j.bundleKind+" · "+unique+" · "+fmtSize(Math.max(0,e.getSize())));
+     try(InputStream zin=z.getInputStream(e);OutputStream out=new FileOutputStream(part.file)){
+      int n;while((n=zin.read(buf))>0){out.write(buf,0,n);extracted+=n;
        if(extracted>4L*1024*1024*1024)throw new Exception("Archive expands beyond 4 GB — refused");}}
-     part.size=part.file.length();if(part.size>0)j.parts.add(part);}}}
+     part.size=part.file.length();
+     if(e.getSize()>0&&part.size!=e.getSize())
+      throw new Exception("Part unpacked short: "+unique+" "+part.size+"/"+e.getSize()
+       +" bytes — re-download the "+j.bundleKind+".");
+     if(part.size>0)j.parts.add(part);}}
+   if(!wanted.isEmpty()){
+    int apkParts=0;for(Part part:j.parts)if(!part.obb)apkParts++;
+    if(apkParts<wanted.size())throw new Exception(j.bundleKind+" manifest lists "
+     +wanted.size()+" APK parts but only "+apkParts+" unpacked — file is incomplete.");}}
   if(j.parts.isEmpty())throw new Exception("No APK found inside (supported: APK, APKS, APKM, XAPK, APK+, ZIP)");
   readPartInfos(j);
   smartSelect(j);
@@ -873,6 +926,7 @@ GradientDrawable cardBg(){
    else if(!part.pkg.isEmpty())score+=100;
    if(part.splitName==null)score+=200;
    if(configToken(n)==null)score+=200; else score-=300;
+   if(part.base)score+=1000;
    if(n.equals("base.apk")||n.endsWith("_base.apk")||n.endsWith(".base.apk"))score+=150;
    if(part.versionCode>0)score+=50;
    score=score*1000000000L+Math.min(part.size,999999999L);
@@ -2514,7 +2568,7 @@ GradientDrawable cardBg(){
    :new String[][]{{"Version",j.version+" ("+VersionCompare.fmtCode(j.versionCode)+")"},
      {"Size",fmtSize(j.totalSize)},
      {"Minimum / target SDK",(j.minSdk>0?j.minSdk+"":"?")+" / "+(j.targetSdk>0?j.targetSdk+"":"?")},
-     {"Parts",j.parts.size()+(obbCount>0?" ("+obbCount+" OBB)":"")+" • "+abiList(j)}};
+     {"Parts",j.bundleKind+" • "+j.parts.size()+(obbCount>0?" ("+obbCount+" OBB)":"")+" • "+abiList(j)}};
   for(int rI=0;rI<metaGrid.length;rI+=2){
    LinearLayout rowM=new LinearLayout(this);rowM.setOrientation(LinearLayout.HORIZONTAL);
    for(int cI=rI;cI<Math.min(rI+2,metaGrid.length);cI++){
@@ -2724,7 +2778,7 @@ GradientDrawable cardBg(){
  //    the payload_properties headers. Writes the INACTIVE slot only;
  //    reboot is a separate confirmed step, never automatic. This is the
  //    same engine recovery sideload uses; proven mechanism, but not yet
- //    proven on Vincent's exact RR build — the log shows everything.
+ //    proven on Cali's exact RR build — the log shows everything.
  //  - Recovery zip: stage to Download/SleekROM, write an
  //    OpenRecoveryScript if TWRP is detected, then confirmed reboot to
  //    recovery with exact tap instructions. Best-effort: RR/Lineage
